@@ -23,6 +23,10 @@ export interface SystemInfo {
    * 선택 항목이다 — 백엔드가 늦게 올라오는 동안에는 비어서 온다.
    * 필드 하나가 없다고 화면이 죽으면 안 된다.
    */
-  retention?: { recordDays: number; eventDays: number }
+  /**
+   * 사건 보존은 아직 없다 — 사건을 지우는 코드가 없는데 날수를 적으면 거짓말이 된다.
+   * 실제로 지우게 될 때 채운다.
+   */
+  retention?: { recordDays: number; eventDays?: number }
   channels: { total: number; watching: number }
 }
