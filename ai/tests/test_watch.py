@@ -77,19 +77,60 @@ def test_한_번만_알린다(watch):
     assert gate.look(True, 5.0) is False
 
 
-def test_영역이_비면_다시_무장한다(watch):
-    gate = watch.Gate(hold=0.5)
+def test_한_장_비는_것으로는_무장이_풀리지_않는다(watch):
+    # thor 에서 난 일이다. 영역 가에 선 사람 하나가 31초에 일곱 건을 만들었다 — 발
+    # 위치가 흔들려 "비었다"가 한 장씩 끼고, 그 한 장이 무장을 풀었다.
+    gate = watch.Gate(hold=0.5, clear=3.0)
 
     gate.look(True, 0.0)
 
     assert gate.look(True, 0.6) is True
 
-    # 나갔다.
+    # 한 장 비었다가 다시 보인다. 같은 사람이 계속 서 있는 것이다.
+    assert gate.look(False, 0.7) is False
+    assert gate.look(True, 0.8) is False
+    assert gate.look(True, 1.5) is False
+    assert gate.look(True, 3.0) is False
+
+
+def test_영역이_이어서_비면_다시_무장한다(watch):
+    gate = watch.Gate(hold=0.5, clear=3.0)
+
+    gate.look(True, 0.0)
+
+    assert gate.look(True, 0.6) is True
+
+    # 나가서 세 초 넘게 비었다 — 그 사건은 끝났다.
     assert gate.look(False, 1.0) is False
+    assert gate.look(False, 4.5) is False
 
     # 다시 들어왔다 — 새 사건이다.
-    assert gate.look(True, 2.0) is False
-    assert gate.look(True, 2.6) is True
+    assert gate.look(True, 5.0) is False
+    assert gate.look(True, 5.6) is True
+
+
+def test_한_장_놓쳐도_세던_시간은_살아_있다(watch):
+    # 0.5초를 처음부터 다시 세면, 모델이 가끔 놓치는 자리에서는 아무도 잡지 못한다.
+    gate = watch.Gate(hold=0.5, clear=3.0)
+
+    gate.look(True, 0.0)
+    gate.look(False, 0.1)
+
+    assert gate.look(True, 0.2) is False
+    assert gate.look(True, 0.6) is True
+
+
+def test_가끔_놓쳐도_한_건만_알린다(watch):
+    # 초당 열 장으로 30초, 열 장에 한 장씩 비어 보이는 경우. 고치기 전에는 서른 건이
+    # 났다.
+    gate = watch.Gate(hold=0.5, clear=3.0)
+    fired = 0
+
+    for i in range(300):
+        if gate.look(i % 10 != 0, i / 10):
+            fired += 1
+
+    assert fired == 1
 
 
 def test_영상_시각이_뒤로_가면_처음부터_센다(watch):

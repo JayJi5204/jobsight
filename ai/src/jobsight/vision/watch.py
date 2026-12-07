@@ -11,8 +11,9 @@
 **시각은 영상에서 읽는다.** 벽시계로 세면 프레임이 밀렸을 때 0.5초가 아닌 것을 0.5초로
 본다. 스트림 시각은 그 장이 실제로 찍힌 때라서, 늦게 도착해도 간격이 그대로 남는다.
 
-**한 번만 알린다.** 들어와 있는 동안 매 장 알리면 10초에 백 건이 쌓인다. 한 번 알리고,
-영역이 비면 다시 무장한다.
+**한 번만 알린다.** 들어와 있는 동안 매 장 알리면 10초에 백 건이 쌓인다. 한 번 알린
+뒤에는 영역이 몇 초 이어서 비어야 다음 사건을 받는다 — 한 장 비는 것으로 무장을 풀면
+영역 가에 선 사람 하나가 1초마다 새 사건을 만든다.
 
     python -m jobsight.vision.watch
     python -m jobsight.vision.watch --url rtsp://go2rtc:8554/CAM-002
@@ -43,6 +44,10 @@ EVERY = 3
 
 KIND = "INTRUSION"
 
+# 한 번 알린 뒤 이만큼 이어서 비어야 다음 사건을 받는다. 짧게 두면 영역 가에 선 사람
+# 하나가 1초마다 새 사건을 만들고, 길게 두면 나갔다 바로 들어온 것을 한 건으로 묶는다.
+CLEAR_SECONDS = 3.0
+
 TIMEOUT_SECONDS = 5
 
 # 영상이 끊겼을 때 다시 붙기까지 기다리는 시간.
@@ -66,29 +71,59 @@ class Gate:
     """
     영역 안에 사람이 머문 시간을 세고, 알릴 때를 한 번 말해 준다.
 
-    상태는 둘뿐이다 — 언제부터 있었나(since), 이번 머묾을 이미 알렸나(fired).
+    **한 번 알린 뒤에는 영역이 조용해질 때까지 다시 알리지 않는다.** 한 장이라도 비면
+    곧바로 무장을 풀면, 한 사람이 서 있는 동안 1초마다 새 사건이 난다. thor 에서 실제로
+    그랬다 — 영역 가에 선 사람 하나가 31초에 일곱 건을 만들었다.
+
+        06:59:48.203  침입
+        06:59:48.910  침입   0.7초 뒤
+        06:59:50.108  침입   1.2초 뒤
+        06:59:50.899  침입   0.8초 뒤
+
+    발 위치가 영역 가에서 흔들리거나 모델이 한 장을 놓치면 "비었다"가 한 장 끼고, 그
+    한 장이 무장을 풀어 버린 것이다. 그래서 비어 있는 것도 이어져야 센다.
+
+    **그 사이에 세던 시간은 지우지 않는다.** 한 장 놓친 것 때문에 0.5초를 처음부터 다시
+    세면, 모델이 가끔 놓치는 자리에서는 아무도 잡지 못한다.
 
     **영상 시각이 뒤로 가면 처음부터 다시 센다.** 영상이 끊겨 다시 붙으면 스트림 시각이
     0 부터 시작한다. 그대로 두면 since 가 끊기기 전 값으로 남아, 그 시각을 다시 지나기
     까지 몇 분 동안 아무도 잡지 못한다.
     """
 
-    def __init__(self, hold=HOLD_SECONDS):
+    def __init__(self, hold=HOLD_SECONDS, clear=CLEAR_SECONDS):
         self.hold = hold
+        self.clear = clear
         self.since = None
+        self.empty_since = None
         self.fired = False
+        self.at = None
 
     def look(self, inside, now_s):
         """영역 안에 사람이 있나와 영상 시각을 넣는다. 알릴 때면 True 를 한 번 준다."""
 
-        if not inside:
+        if self.at is not None and now_s < self.at:
             self.since = None
+            self.empty_since = None
             self.fired = False
+
+        self.at = now_s
+
+        if not inside:
+            if self.empty_since is None:
+                self.empty_since = now_s
+
+            # 이만큼 이어서 비었으면 그 사건은 끝난 것이다. 다음 사람을 받는다.
+            if now_s - self.empty_since >= self.clear:
+                self.since = None
+                self.fired = False
+
             return False
 
-        if self.since is None or now_s < self.since:
+        self.empty_since = None
+
+        if self.since is None:
             self.since = now_s
-            self.fired = False
 
         if self.fired or now_s - self.since < self.hold:
             return False
