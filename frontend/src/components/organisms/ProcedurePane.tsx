@@ -143,12 +143,6 @@ export function ProcedurePane({ event, where, onClose, onManual, className = '' 
       return next
     })
 
-  const finishStep = () => {
-    if (step === null) return
-    setDone((prev) => new Set(prev).add(step.step))
-    if (current < steps.length) setCurrent(current + 1)
-  }
-
   /**
    * 사건을 닫는다. 서버가 받은 것을 확인하고 나서 판을 닫는다.
    *
@@ -159,6 +153,26 @@ export function ProcedurePane({ event, where, onClose, onManual, className = '' 
     const ok = await mark(event.id)
     setClosing(false)
     if (ok) onClose()
+  }
+
+  /**
+   * 단계를 끝낸다. **마지막 단계를 끝내면 사건을 닫는다.**
+   *
+   * 마지막에서 멈추면 관제요원이 할 수 있는 일이 없다 — 단추는 그대로 있고 아무 일도
+   * 일어나지 않아, 사건이 영영 열린 채로 남는다. 매뉴얼의 끝이 「종료·기록」이므로 그
+   * 단계를 끝내는 것이 곧 사건을 닫는 것이다.
+   */
+  const finishStep = () => {
+    if (step === null) return
+
+    setDone((prev) => new Set(prev).add(step.step))
+
+    if (current < steps.length) {
+      setCurrent(current + 1)
+      return
+    }
+
+    void close(closeEvent)
   }
 
   const head = `${eventLabel(event.kind)} 대응 절차`
