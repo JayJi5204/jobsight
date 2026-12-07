@@ -1,5 +1,6 @@
 package com.jobsight.backend.domain.event.controller;
 
+import com.jobsight.backend.domain.event.dto.request.EventClearRequest;
 import com.jobsight.backend.domain.event.dto.request.EventCreateRequest;
 import com.jobsight.backend.domain.event.dto.request.EventEndRequest;
 import com.jobsight.backend.domain.event.dto.request.EventReviewRequest;
@@ -49,6 +50,11 @@ public class EventController {
     @PatchMapping("/{id}/end")
     public EventResponse end(@PathVariable Long id, @Valid @RequestBody EventEndRequest request) {
         return service.end(id, request);
+    }
+
+    @PostMapping("/clear")
+    public List<EventResponse> clear(@Valid @RequestBody EventClearRequest request) {
+        return service.clear(request);
     }
 
 
