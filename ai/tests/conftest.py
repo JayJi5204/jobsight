@@ -1,9 +1,9 @@
 """
 무거운 모듈을 가짜로 바꿔 끼우는 자리.
 
-검색과 답변은 psycopg·sentence-transformers 를 불러온다. 테스트에서는 DB 도
-GPU 도 쓰지 않으므로 그 모듈을 빈 껍데기로 바꾸고, 쓰는 함수만 갈아 끼운다.
-그래야 CI 가 torch 를 받지 않고 몇 초 만에 끝난다.
+검색과 답변은 psycopg·sentence-transformers 를, 영상은 av 를 불러온다. 테스트에서는
+DB 도 GPU 도 카메라도 쓰지 않으므로 그 모듈을 빈 껍데기로 바꾸고, 쓰는 함수만 갈아
+끼운다. 그래야 CI 가 torch 와 ffmpeg 을 받지 않고 몇 초 만에 끝난다.
 """
 
 import importlib
@@ -12,7 +12,7 @@ import types
 
 import pytest
 
-HEAVY = ["psycopg", "dotenv", "sentence_transformers"]
+HEAVY = ["psycopg", "dotenv", "sentence_transformers", "av"]
 
 
 @pytest.fixture

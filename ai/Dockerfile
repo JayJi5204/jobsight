@@ -10,7 +10,8 @@ RUN pip install --no-cache-dir -c /tmp/torch.txt \
     "psycopg[binary]" \
     python-dotenv \
     pymupdf \
-    sentence-transformers 
+    sentence-transformers \
+    av
 
 RUN python -c "import torch; assert torch.version.cuda, 'torch가 CPU 휠로 바뀌었다'"
 
