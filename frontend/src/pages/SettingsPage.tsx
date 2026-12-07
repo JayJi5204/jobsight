@@ -7,6 +7,7 @@ import { EventRail } from '@/components/organisms/layout/EventRail'
 import { WorkspaceTemplate } from '@/components/templates/WorkspaceTemplate'
 import { fetchSystem } from '@/api/system'
 import type { SystemInfo } from '@/types/system'
+import { spanInDays } from '@/utils/time'
 
 const TABS = [
   { value: 'storage', label: '저장소' },
@@ -28,14 +29,6 @@ const uptime = (s: number) => {
   const h = Math.floor((s % 86_400) / 3600)
   const m = Math.floor((s % 3600) / 60)
   return d > 0 ? `${d}일 ${h}시간` : h > 0 ? `${h}시간 ${m}분` : `${m}분`
-}
-
-/** 2일 23시간. 보존 일수와 나란히 놓고 견주려면 같은 단위여야 한다 */
-const spanInDays = (hours: number) => {
-  const d = Math.floor(hours / 24)
-  const h = Math.round(hours % 24)
-  if (d === 0) return `${h}시간`
-  return h === 0 ? `${d}일` : `${d}일 ${h}시간`
 }
 
 /**

@@ -21,6 +21,7 @@ public class SystemServiceImpl implements SystemService {
     private static final double HOUR_MS = 3_600_000.0;
 
     private final RecordingProperties recordingProperties;
+    private final HostProbe hostProbe;
 
     @Override
     public SystemResponse systemInfo() {
@@ -29,6 +30,7 @@ public class SystemServiceImpl implements SystemService {
 
         fillStorage(response.getStorage(), root);
         fillRecording(response.getRecording(), root);
+        response.setHost(hostProbe.read());
         response.getRetention().setRecordDays(recordingProperties.getKeepDays());
 
         return response;
