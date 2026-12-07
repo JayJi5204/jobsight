@@ -12,7 +12,7 @@ import types
 
 import pytest
 
-HEAVY = ["psycopg", "dotenv", "sentence_transformers", "av"]
+HEAVY = ["psycopg", "dotenv", "sentence_transformers", "av", "ultralytics"]
 
 
 @pytest.fixture
@@ -24,6 +24,7 @@ def light_import(monkeypatch):
 
     sys.modules["dotenv"].load_dotenv = lambda *args, **kwargs: None
     sys.modules["sentence_transformers"].SentenceTransformer = object
+    sys.modules["ultralytics"].YOLO = object
 
     def load(name):
         for loaded in list(sys.modules):

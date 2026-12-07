@@ -12,6 +12,7 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "sentence-transformers>=6.3.0",
     "torch>=2.15.0",
+    "ultralytics>=8.4",
     "uvicorn>=0.54.0",
 ]
 
