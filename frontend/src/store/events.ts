@@ -98,52 +98,40 @@ export async function markFalsePositive(id: number): Promise<boolean> {
 }
 
 /**
- * 확인 안 된 사건이 걸린 카메라와 그 카메라의 가장 높은 단계.
- * 한 카메라에 여러 건이 걸려 있으면 제일 급한 것이 그 카메라의 색이 된다.
- */
-export function openSeverityByCamera(events: DetectionEvent[]): Map<number, Severity> {
-  const out = new Map<number, Severity>()
-  for (const e of events) {
-    if (e.status !== 'OPEN') continue
-    const level = severityOf(e.kind)
-    const now = out.get(e.cameraId)
-    if (now === undefined || SEVERITY_ORDER.indexOf(level) < SEVERITY_ORDER.indexOf(now)) out.set(e.cameraId, level)
-  }
-  return out
-}
-
-/**
- * 끝났다는 말을 못 받은 사건이라도 이만큼 지나면 깜빡임을 멈춘다.
+ * 끝났다는 말을 못 받은 사건이라도 이만큼 지나면 경보를 내린다.
  *
  * 탐지가 끝을 알리지 않는 종류(추락·화재)와, 보낸 것이 중간에 사라진 경우를 막는
- * 울타리다. 이것이 없으면 그런 사건 하나가 다시 영영 깜빡인다.
+ * 울타리다. 이것이 없으면 그런 사건 하나가 영상 위에 영영 서 있는다.
  */
 const STALE_MS = 10 * 60_000
 
 /**
- * 이 카메라에서 지금 이어지는 중인 미확인 사건이 있나.
+ * 지금 이어지는 중인 사건이 걸린 카메라와 그 카메라의 가장 높은 단계.
+ * 한 카메라에 여러 건이 걸려 있으면 제일 급한 것이 그 카메라의 색이 된다.
  *
  * `endedAt` 은 탐지가 영역이 빈 것을 보고 찍는다. 비어 있다는 것은 그 사람이 아직
- * 영역 안에 있다는 뜻이고, 그때만 깜빡인다.
+ * 영역 안에 있다는 뜻이고, 그동안만 영상에 경보가 선다.
  *
- * 확인 안 됐다는 것과 지금 벌어지는 중이라는 것은 다르다. 침입은 한 번 들어올 때 한 건이라
- * 사람이 계속 서 있어도 건수가 늘지 않고, 아무도 확인을 누르지 않으면 그 한 건이 밤새
- * OPEN 으로 남는다. 그동안 테두리가 계속 깜빡이면 깜빡임은 아무 말도 하지 않게 된다 —
- * 늘 깜빡이는 화면에서는 방금 난 것을 골라낼 수가 없다.
- *
- * 그래서 깜빡임은 이어지는 중인 것에만 주고, 끝난 뒤의 미확인은 테두리를 켜 두기만 한다.
+ * **확인 안 됐다는 것과 지금 벌어지는 중이라는 것은 다르다.** 아무도 확인을 누르지
+ * 않으면 사건은 밤새 OPEN 으로 남는다. 그동안 내내 영상 위에 경보가 서 있으면, 영상은
+ * 「지금 저기가 어떤가」를 더는 말하지 못한다 — 늘 켜져 있는 등은 아무 말도 하지 않는다.
+ * 안 본 사건이 몇 건인지는 경보 칸이 세고 있다. 그쪽이 그 일을 하는 자리다.
  */
-export function hasRunningOpen(
+export function runningSeverityByCamera(
   events: DetectionEvent[],
-  cameraId: number,
   now: number,
   stale = STALE_MS,
-): boolean {
-  return events.some(
-    (e) =>
-      e.cameraId === cameraId &&
-      e.status === 'OPEN' &&
-      !e.endedAt &&
-      now - Date.parse(e.detectedAt) < stale,
-  )
+): Map<number, Severity> {
+  const out = new Map<number, Severity>()
+  for (const e of events) {
+    if (e.status !== 'OPEN' || e.endedAt) continue
+    if (now - Date.parse(e.detectedAt) >= stale) continue
+
+    const level = severityOf(e.kind)
+    const found = out.get(e.cameraId)
+    if (found === undefined || SEVERITY_ORDER.indexOf(level) < SEVERITY_ORDER.indexOf(found)) {
+      out.set(e.cameraId, level)
+    }
+  }
+  return out
 }
