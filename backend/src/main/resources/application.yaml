@@ -25,6 +25,9 @@ jobsight:
   recording:
     zone: Asia/Seoul
     playback-url: http://mediamtx:9996
+    root: /recordings
+    dir: ${RECORDING_DIR}
+    keep-days: 7
 
 logging:
   level:

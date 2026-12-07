@@ -11,6 +11,9 @@ public class RecordingProperties {
 
     private String zone;
     private String playbackUrl;
+    private String root;
+    private String dir;
+    private int keepDays;
 
     public ZoneId zoneId(){
         return ZoneId.of(zone);
