@@ -111,3 +111,32 @@ export function openSeverityByCamera(events: DetectionEvent[]): Map<number, Seve
   }
   return out
 }
+
+/**
+ * 방금 난 것으로 보는 시간. 테두리가 깜빡이는 동안이다.
+ *
+ * 목록을 10초마다 받으니 들어온 사건은 이미 그만큼 묵은 것일 수 있다. 그것을 빼고도
+ * 벽에 걸린 화면을 올려다볼 틈은 남아야 한다.
+ */
+const FRESH_MS = 60_000
+
+/**
+ * 이 카메라에 방금 난 미확인 사건이 있나.
+ *
+ * 확인 안 됐다는 것과 지금 벌어지는 중이라는 것은 다르다. 침입은 한 번 들어올 때 한 건이라
+ * 사람이 계속 서 있어도 건수가 늘지 않고, 아무도 확인을 누르지 않으면 그 한 건이 밤새
+ * OPEN 으로 남는다. 그동안 테두리가 계속 깜빡이면 깜빡임은 아무 말도 하지 않게 된다 —
+ * 늘 깜빡이는 화면에서는 방금 난 것을 골라낼 수가 없다.
+ *
+ * 그래서 깜빡임은 방금 난 것에만 주고, 오래된 미확인은 테두리를 켜 두기만 한다.
+ */
+export function hasFreshOpen(
+  events: DetectionEvent[],
+  cameraId: number,
+  now: number,
+  within = FRESH_MS,
+): boolean {
+  return events.some(
+    (e) => e.cameraId === cameraId && e.status === 'OPEN' && now - Date.parse(e.detectedAt) <= within,
+  )
+}

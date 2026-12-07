@@ -3,6 +3,7 @@ import { STATE_LABEL } from '@/components/atoms/StatusDot'
 import { CameraStream } from '@/components/molecules/CameraStream'
 import { useClock } from '@/hooks/useClock'
 import type { SlotView } from '@/hooks/useZones'
+import { hasFreshOpen, useEvents } from '@/store/events'
 import { clearStreamState, setStreamState, useStreamStates } from '@/store/streamStatus'
 import { fmtTime } from '@/utils/time'
 import type { CameraState } from '@/types/camera'
@@ -40,6 +41,7 @@ const DOT: Record<CameraState, string> = {
  */
 export function CameraTile({ slot, focused = false, onToggleFocus }: Props) {
   const states = useStreamStates()
+  const events = useEvents()
   const now = useClock()
   const cameraId = slot.cameraId
   const onStateChange = useCallback(
@@ -56,6 +58,8 @@ export function CameraTile({ slot, focused = false, onToggleFocus }: Props) {
   // 실물이 없는 자리는 물어볼 데가 없다. 모른다고 하지 않고 없다고 한다
   const stream: CameraState = cameraId === null ? 'lost' : (states.get(cameraId) ?? 'connecting')
   const alarm = ALARMS.find((s) => s === slot.state)
+  // 깜빡임은 방금 난 것에만 준다. 오래 묵은 미확인은 테두리를 켜 두기만 한다
+  const beating = cameraId !== null && hasFreshOpen(events, cameraId, now.getTime())
   const connecting = stream === 'connecting'
   const blank = stream !== 'live'
 
@@ -74,7 +78,7 @@ export function CameraTile({ slot, focused = false, onToggleFocus }: Props) {
       aria-label={`${slot.label}, ${STATE_LABEL[alarm ?? stream]}${onToggleFocus ? (focused ? '. 누르면 전체 보기로 돌아갑니다' : '. 누르면 크게 봅니다') : ''}`}
       className={`@container relative h-full w-full overflow-hidden rounded border-2 border-transparent bg-black ${
         onToggleFocus ? 'cursor-pointer' : ''
-      } ${alarm ? `camera-alert-${alarm}` : ''}`}
+      } ${alarm ? `camera-alert-${alarm} ${beating ? '' : 'camera-alert-held'}` : ''}`}
     >
       {slot.streamKey !== null && <CameraStream streamKey={slot.streamKey} onStateChange={onStateChange} />}
 
