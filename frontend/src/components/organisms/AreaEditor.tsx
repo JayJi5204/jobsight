@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { fetchArea, saveArea } from '@/api/cameras'
 import { Button } from '@/components/atoms/Button'
 import { Segmented } from '@/components/atoms/Segmented'
@@ -15,6 +15,11 @@ import { EMPTY_AREA, LEAST_VERTICES, type AreaKind, type DetectionArea, type Pol
  * 계속 달라져 같은 자리를 짚기 어렵고, 설정 화면이 떠 있는 동안 go2rtc 송출을 하나
  * 붙들고 있게 된다 — 서버 탭의 감시 중 개수까지 그만큼 늘어난다. 장면이 바뀌었으면
  * 새로 받으면 된다.
+ *
+ * **그림은 캔버스에 그린다.** go2rtc 가 `Cache-Control: no-cache` 를 달고 ETag 도 주지
+ * 않아서, 미리 받아 둔 장면이라도 `<img>` 의 주소를 갈면 브라우저가 들고 있던 것을 버리고
+ * 다시 받는다 — 그동안 화면이 검게 빈다. 받아 둔 그림을 캔버스에 그리는 것은 네트워크를
+ * 타지 않으므로, 새 장면이 다 올 때까지 이전 장면이 그대로 남는다.
  *
  * 담는 칸의 비율을 받은 그림의 비율로 맞춘다. 그래야 레터박스가 생기지 않아 그림과
  * 덮은 캔버스가 한 픽셀도 어긋나지 않는다 — 어긋나면 그린 영역과 판정하는 영역이 달라진다.
@@ -60,14 +65,44 @@ export function AreaEditor({ streamKey }: { streamKey: string }) {
   const drag = useRef<number | null>(null)
   const { width, height } = useElementSize(box)
 
+  const bed = useRef<HTMLCanvasElement>(null)
+
   const [ratio, setRatio] = useState(FALLBACK_RATIO)
-  const [stamp, setStamp] = useState(() => Date.now())
+  const [fetching, setFetching] = useState(false)
   const [area, setArea] = useState<DetectionArea>(EMPTY_AREA)
   const [kind, setKind] = useState<AreaKind>('intrusion')
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [note, setNote] = useState<{ text: string; tone: Tone }>({ text: HELP, tone: 'muted' })
+
+  // 다 받은 뒤에 바꿔 끼운다. 받는 동안 이전 장면이 남아 있어야, 찍어 둔 꼭짓점이
+  // 어디를 가리키는지 놓치지 않는다.
+  const grab = useCallback(() => {
+    const probe = new Image()
+
+    setFetching(true)
+
+    probe.onload = () => {
+      const canvas = bed.current
+      if (canvas !== null && probe.naturalWidth > 0 && probe.naturalHeight > 0) {
+        canvas.width = probe.naturalWidth
+        canvas.height = probe.naturalHeight
+        canvas.getContext('2d')?.drawImage(probe, 0, 0)
+        setRatio(probe.naturalWidth / probe.naturalHeight)
+      }
+      setFetching(false)
+    }
+
+    probe.onerror = () => {
+      setFetching(false)
+      setNote({ text: '카메라 화면을 받지 못했습니다. 영상이 오고 있는지 확인하세요.', tone: 'warn' })
+    }
+
+    probe.src = `${frameUrl(streamKey)}&t=${Date.now()}`
+  }, [streamKey])
+
+  useEffect(grab, [grab])
 
   useEffect(() => {
     const ac = new AbortController()
@@ -159,16 +194,7 @@ export function AreaEditor({ streamKey }: { streamKey: string }) {
 
       {/* 비율을 그림에 맞춘다 — 레터박스가 생기면 캔버스가 그림과 어긋난다 */}
       <div ref={box} className="relative w-full overflow-hidden bg-black" style={{ aspectRatio: ratio }}>
-        <img
-          key={stamp}
-          src={`${frameUrl(streamKey)}&t=${stamp}`}
-          alt=""
-          className="absolute inset-0 h-full w-full"
-          onLoad={(e) => {
-            const got = e.currentTarget
-            if (got.naturalWidth > 0 && got.naturalHeight > 0) setRatio(got.naturalWidth / got.naturalHeight)
-          }}
-        />
+        <canvas ref={bed} aria-hidden="true" className="absolute inset-0 h-full w-full" />
 
         {width > 0 && height > 0 && (
           <svg
@@ -222,7 +248,9 @@ export function AreaEditor({ streamKey }: { streamKey: string }) {
         </Button>
         <div className="ml-auto flex items-center gap-2.5">
           {dirty && <span className="type-caption text-warn">저장하지 않음</span>}
-          <Button onClick={() => setStamp(Date.now())}>새로 받기</Button>
+          <Button onClick={grab} disabled={fetching}>
+            {fetching ? '받는 중…' : '새로 받기'}
+          </Button>
           <Button onClick={() => change(current.slice(0, -1))} disabled={current.length === 0}>
             되돌리기
           </Button>
