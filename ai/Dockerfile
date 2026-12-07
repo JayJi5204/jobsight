@@ -12,14 +12,15 @@ RUN pip install --no-cache-dir -c /tmp/pins.txt \
     pymupdf \
     sentence-transformers \
     av \
-    ultralytics
+    ultralytics \
+    lap
 
 RUN pip uninstall -y opencv-python \
  && pip install --no-cache-dir -c /tmp/pins.txt opencv-python-headless
 
 RUN python -c "import torch; assert torch.version.cuda, 'torch가 CPU 휠로 바뀌었다'" \
  && python -c "import numpy; assert numpy.__version__.startswith('1.'), 'numpy 가 2 로 올라갔다'" \
- && python -c "import cv2, ultralytics"
+ && python -c "import cv2, lap, ultralytics"
 
 ENV YOLO_CONFIG_DIR=/app/ai/weights
 ENV YOLO_WEIGHTS=/app/ai/weights/yolo11s.pt

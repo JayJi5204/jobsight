@@ -4,9 +4,9 @@
 **따로 도는 프로세스다.** 매뉴얼 질의응답(api.py)과 한 컨테이너에 넣으면 둘의 수명이
 묶인다. 탐지가 죽어도 /ask 는 살아야 하고, 반대도 그렇다.
 
-**사람을 따라가지 않는다.** 침입은 "영역 안에 누군가 있다"가 이어지면 되는 일이라,
-누가 누군지 몰라도 판정이 선다. 사람을 따라가는 일은 배회(체류 10초)에서야 필요하다 —
-그때까지는 틀릴 구석을 하나 덜 들고 가는 쪽이 낫다.
+**침입과 배회는 세는 법이 다르다.** 침입은 "영역 안에 누군가 있다"가 이어지면 되는
+일이라 누가 누군지 몰라도 선다. 배회는 아니다 — "영역이 10초 동안 비지 않았다"는 열
+사람이 차례로 지나가도 참이 된다. 한 사람이 떠나지 않는 것이라서 따라봐야 센다.
 
 **시각은 영상에서 읽는다.** 벽시계로 세면 프레임이 밀렸을 때 0.5초가 아닌 것을 0.5초로
 본다. 스트림 시각은 그 장이 실제로 찍힌 때라서, 늦게 도착해도 간격이 그대로 남는다.
@@ -42,7 +42,13 @@ HOLD_SECONDS = 0.5
 # 남는 시간은 열과 전력으로 돌려준다. (yolo11s 는 한 장에 9.4ms 다.)
 EVERY = 3
 
-KIND = "INTRUSION"
+# 백엔드의 EventKind 와 글자까지 같아야 한다.
+KIND_INTRUSION = "INTRUSION"
+KIND_LOITERING = "LOITERING"
+
+# 한 사람이 영역 안에 이만큼 머물면 배회다. 침입의 0.5초와 달리 길게 두는 것은, 짧게
+# 두면 서서 전화를 받는 사람까지 걸리기 때문이다.
+LOITER_SECONDS = 10.0
 
 # 한 번 알린 뒤 이만큼 이어서 비어야 다음 사건을 받는다. 짧게 두면 영역 가에 선 사람
 # 하나가 1초마다 새 사건을 만들고, 길게 두면 나갔다 바로 들어온 것을 한 건으로 묶는다.
@@ -65,6 +71,69 @@ def key_of(url):
     """주소에서 카메라 이름을 뽑는다. rtsp://go2rtc:8554/CAM-001 -> CAM-001"""
 
     return url.rstrip("/").rsplit("/", 1)[-1]
+
+
+class Stay:
+    """한 사람이 영역 안에 머문 기록."""
+
+    def __init__(self, at):
+        self.since = at
+        self.last = at
+        self.fired = False
+
+
+class Dwell:
+    """
+    사람마다 영역 안에 머문 시간을 세고, 오래 머물면 한 번 알린다.
+
+    **Gate 와 달리 누가 누군지 알아야 한다.** 침입은 영역이 비지 않는 것으로 서지만,
+    배회는 한 사람이 떠나지 않는 것이다. 열 사람이 차례로 지나간 것과 한 사람이 열 번
+    서성인 것은 전혀 다른 일이다.
+
+    **사람마다 한 번만 알린다.** 10초를 넘긴 뒤로도 계속 알리면 서 있는 동안 사건이
+    쌓인다.
+
+    **잠깐 안 보여도 세던 것은 지우지 않는다.** 따라보기는 사람이 가려지면 한두 장을
+    놓친다. 그때마다 처음부터 세면 10초가 영영 차지 않는다.
+
+    **오래 안 보이면 잊는다.** 번호는 사람이 지나갈 때마다 새로 난다. 들고만 있으면
+    하루에 수천 개가 쌓인다. 잊은 사람이 다시 오면 그때는 새 사람으로 센다 — 나가서
+    한참 있다 돌아온 것은 머문 것이 아니다.
+    """
+
+    def __init__(self, hold=LOITER_SECONDS, clear=CLEAR_SECONDS):
+        self.hold = hold
+        self.clear = clear
+        self.seen = {}
+        self.at = None
+
+    def look(self, inside, now_s):
+        """지금 영역 안에 있는 사람들의 번호를 넣는다. 알릴 번호들을 돌려준다."""
+
+        if self.at is not None and now_s < self.at:
+            self.seen.clear()
+
+        self.at = now_s
+
+        say = []
+
+        for track_id in inside:
+            stay = self.seen.get(track_id)
+
+            if stay is None:
+                stay = Stay(now_s)
+                self.seen[track_id] = stay
+
+            stay.last = now_s
+
+            if not stay.fired and now_s - stay.since >= self.hold:
+                stay.fired = True
+                say.append(track_id)
+
+        for track_id in [k for k, s in self.seen.items() if now_s - s.last >= self.clear]:
+            del self.seen[track_id]
+
+        return say
 
 
 class Gate:
@@ -132,7 +201,13 @@ class Gate:
         return True
 
 
-def event_of(stream_key, caught, model, at=None):
+def ids_of(people):
+    """따라본 번호들. 번호가 없는 사람은 누구인지 모르므로 배회로 세지 않는다."""
+
+    return [p.track_id for p in people if p.track_id is not None]
+
+
+def event_of(stream_key, caught, model, kind=KIND_INTRUSION, at=None):
     """
     백엔드에 보낼 한 건.
 
@@ -142,7 +217,7 @@ def event_of(stream_key, caught, model, at=None):
 
     return {
         "streamKey": stream_key,
-        "kind": KIND,
+        "kind": kind,
         "detectedAt": (at or datetime.now(timezone.utc)).isoformat(),
         "model": model,
         "confidence": round(max(p.confidence for p in caught), 3) if caught else None,
@@ -163,9 +238,24 @@ def send(event, url=None):
         return response.status
 
 
-def watch(detector, model, url=None, every=EVERY, stream_key=None, gate=None, areas=None, post=send):
+def tell(post, stream_key, caught, model, kind, name):
+    """사건 하나를 알린다."""
+
+    log.info("%s %s - %d 명, 신뢰도 %.2f", stream_key, name, len(caught),
+             max(p.confidence for p in caught))
+
+    try:
+        post(event_of(stream_key, caught, model, kind))
+    except (urllib.error.URLError, OSError) as reason:
+        # 이 한 건은 여기서 사라진다. 다시 보내려면 보낼 것을 쌓아 두어야 하고,
+        # 그 전에 백엔드가 얼마나 끊기는지 봐야 한다. 지금은 세어만 둔다.
+        log.warning("%s 사건을 적지 못했습니다 - %s", name, reason)
+
+
+def watch(detector, model, url=None, every=EVERY, stream_key=None,
+          gate=None, dwell=None, areas=None, post=send):
     """
-    영상이 끊길 때까지 보면서 침입을 알린다.
+    영상이 끊길 때까지 보면서 침입과 배회를 알린다.
 
     detector 와 model 을 밖에서 받는 것은, 이 함수를 시험할 때 GPU 를 세우지 않으려는
     것이다. 끊기면 그대로 돌아 나간다 — 다시 붙는 일은 main 이 한다.
@@ -174,35 +264,38 @@ def watch(detector, model, url=None, every=EVERY, stream_key=None, gate=None, ar
     url = url or DEFAULT_URL
     stream_key = stream_key or key_of(url)
     gate = gate or Gate()
+    dwell = dwell or Dwell()
     areas = areas or area.Areas()
 
     for frame in frames(url, every=every):
         if frame.image is None:
             continue
 
-        polygon = areas.of(stream_key, area.INTRUSION)
+        intrusion = areas.of(stream_key, area.INTRUSION)
+        loiter = areas.of(stream_key, area.LOITER)
 
-        # 영역이 없으면 판정하지 않는다. 세고 있던 것도 접는다 — 그리던 사람이 영역을
-        # 지웠는데 이미 센 시간으로 알리면, 없는 영역에서 침입이 난 것이 된다.
-        if not polygon:
+        # 영역이 하나도 없으면 모델을 돌릴 이유가 없다. 세고 있던 것도 접는다 — 그리던
+        # 사람이 영역을 지웠는데 이미 센 시간으로 알리면, 없는 영역에서 사건이 난 것이
+        # 된다.
+        if not intrusion and not loiter:
             gate.look(False, frame.stream_s)
+            dwell.look([], frame.stream_s)
             continue
 
         height, width = frame.image.shape[:2]
-        caught = area.intruders(polygon, detector.find(frame.image), width, height)
+        people = detector.follow(frame.image)
 
-        if not gate.look(bool(caught), frame.stream_s):
-            continue
+        caught = area.intruders(intrusion, people, width, height)
 
-        log.info("%s 침입 - %d 명, 신뢰도 %.2f", stream_key, len(caught),
-                 max(p.confidence for p in caught))
+        if gate.look(bool(caught), frame.stream_s):
+            tell(post, stream_key, caught, model, KIND_INTRUSION, "침입")
 
-        try:
-            post(event_of(stream_key, caught, model))
-        except (urllib.error.URLError, OSError) as reason:
-            # 이 한 건은 여기서 사라진다. 다시 보내려면 보낼 것을 쌓아 두어야 하고,
-            # 그 전에 백엔드가 얼마나 끊기는지 봐야 한다. 지금은 세어만 둔다.
-            log.warning("침입을 적지 못했습니다 - %s", reason)
+        staying = area.intruders(loiter, people, width, height)
+
+        # 한 사람씩 따로 난다. 둘이 같이 서성여도 각자의 10초를 센 것이다.
+        for track_id in dwell.look(ids_of(staying), frame.stream_s):
+            tell(post, stream_key, [p for p in staying if p.track_id == track_id],
+                 model, KIND_LOITERING, "배회")
 
 
 def main():
@@ -210,6 +303,7 @@ def main():
     parser.add_argument("--url", default=DEFAULT_URL)
     parser.add_argument("--every", type=int, default=EVERY)
     parser.add_argument("--hold", type=float, default=HOLD_SECONDS)
+    parser.add_argument("--loiter", type=float, default=LOITER_SECONDS)
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -221,14 +315,16 @@ def main():
     model = os.path.basename(detector.weights).removesuffix(".pt")
     stream_key = key_of(args.url)
     gate = Gate(hold=args.hold)
+    dwell = Dwell(hold=args.loiter)
     areas = area.Areas()
 
-    log.info("%s 를 봅니다 - %s, %g초 유지, 세 장 중 한 장", stream_key, model, args.hold)
+    log.info("%s 를 봅니다 - %s, 침입 %g초 · 배회 %g초, 세 장 중 한 장",
+             stream_key, model, args.hold, args.loiter)
 
     while True:
         try:
             watch(detector, model, url=args.url, every=args.every,
-                  stream_key=stream_key, gate=gate, areas=areas)
+                  stream_key=stream_key, gate=gate, dwell=dwell, areas=areas)
             log.warning("영상이 끝났습니다. 다시 붙습니다")
         except Exception:
             log.exception("보다가 멈췄습니다. 다시 붙습니다")

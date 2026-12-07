@@ -9,7 +9,7 @@ def watch(light_import):
 
 
 # detect.Person 과 같은 모양. 모델을 부르지 않으려고 따로 둔다.
-Box = namedtuple("Box", "x1 y1 x2 y2 confidence")
+Box = namedtuple("Box", "x1 y1 x2 y2 confidence track_id", defaults=(None,))
 
 # stream.Frame 과 같은 모양.
 Frame = namedtuple("Frame", "image stream_s got_at index convert_ms")
@@ -36,18 +36,19 @@ class Detector:
     def __init__(self, people):
         self.people = people
 
-    def find(self, image):
+    def follow(self, image):
         return self.people
 
 
 class Areas:
     """area.Areas 자리에 끼운다. 늘 같은 영역을 준다."""
 
-    def __init__(self, polygon):
-        self.polygon = polygon
+    def __init__(self, intrusion=None, loiter=None):
+        self.intrusion = intrusion
+        self.loiter = loiter
 
     def of(self, stream_key, kind):
-        return self.polygon
+        return self.loiter if kind == "loiter" else self.intrusion
 
 
 def test_영역_안에_사람이_없으면_알리지_않는다(watch):
@@ -196,10 +197,122 @@ def test_넘파이로_안_옮긴_장은_건너뛴다(watch, monkeypatch):
     monkeypatch.setattr(watch, "frames", lambda url, every: frames)
 
     class Counting(Detector):
-        def find(self, image):
+        def follow(self, image):
             looked.append(image)
             return []
 
     watch.watch(Counting([]), "yolo11s", areas=Areas(LOWER), post=lambda event: None)
 
     assert looked == []
+
+
+def test_오래_머물러야_배회다(watch):
+    dwell = watch.Dwell(hold=10.0, clear=3.0)
+
+    assert dwell.look([1], 0.0) == []
+    assert dwell.look([1], 9.9) == []
+    assert dwell.look([1], 10.0) == [1]
+
+
+def test_배회도_사람마다_한_번만_알린다(watch):
+    dwell = watch.Dwell(hold=10.0, clear=3.0)
+
+    dwell.look([1], 0.0)
+
+    assert dwell.look([1], 10.0) == [1]
+    assert dwell.look([1], 10.1) == []
+    assert dwell.look([1], 60.0) == []
+
+
+def test_둘이_서성이면_각자_난다(watch):
+    # 한 사람이 열 번 서성인 것과 열 사람이 지나간 것은 다른 일이다.
+    dwell = watch.Dwell(hold=10.0, clear=3.0)
+
+    dwell.look([1], 0.0)
+    dwell.look([1, 2], 5.0)
+
+    assert dwell.look([1, 2], 10.0) == [1]
+    assert dwell.look([1, 2], 15.0) == [2]
+
+
+def test_사람이_바뀌면_10초가_다시_시작된다(watch):
+    # "영역이 10초 동안 비지 않았다" 로 세면 여기서 배회가 나 버린다.
+    dwell = watch.Dwell(hold=10.0, clear=3.0)
+
+    # 1번이 지나가고, 2번이 이어받고, 3번이 이어받는다. 영역은 내내 비지 않았다.
+    assert dwell.look([1], 0.0) == []
+    assert dwell.look([2], 4.0) == []
+    assert dwell.look([3], 8.0) == []
+    assert dwell.look([3], 12.0) == []
+
+
+def test_잠깐_안_보여도_세던_것은_살아_있다(watch):
+    # 따라보기는 사람이 가려지면 한두 장을 놓친다. 그때마다 처음부터 세면 10초가
+    # 영영 차지 않는다. 초당 열 장으로 15초, 가운데 1초 동안 가려진 경우.
+    dwell = watch.Dwell(hold=10.0, clear=3.0)
+    said = []
+
+    for i in range(150):
+        at = i / 10
+        said += dwell.look([] if 5.0 <= at < 6.0 else [1], at)
+
+    assert said == [1]
+
+
+def test_오래_안_보이면_잊는다(watch):
+    # 나가서 한참 있다 돌아온 것은 머문 것이 아니다.
+    dwell = watch.Dwell(hold=10.0, clear=3.0)
+
+    dwell.look([1], 0.0)
+    dwell.look([], 9.0)
+
+    assert dwell.look([1], 9.5) == []
+    assert dwell.look([1], 18.0) == []
+    assert dwell.look([1], 19.6) == [1]
+
+
+def test_번호가_없는_사람은_배회로_세지_않는다(watch):
+    # 갓 나타난 사람은 아직 번호를 못 받는다. 누구인지 모르면 머문 시간도 셀 수 없다.
+    people = [Box(0, 0, 10, 10, 0.9), Box(0, 0, 10, 10, 0.9, 7)]
+
+    assert watch.ids_of(people) == [7]
+
+
+def test_영상_시각이_뒤로_가면_다_잊는다(watch):
+    dwell = watch.Dwell(hold=10.0, clear=3.0)
+
+    dwell.look([1], 600.0)
+
+    assert dwell.look([1], 0.1) == []
+    assert dwell.look([1], 10.1) == [1]
+
+
+def test_사건_종류를_골라_적는다(watch):
+    caught = [Box(0, 0, 10, 10, 0.5, 3)]
+
+    assert watch.event_of("CAM-001", caught, "yolo11s")["kind"] == "INTRUSION"
+    assert watch.event_of("CAM-001", caught, "yolo11s", watch.KIND_LOITERING)["kind"] == "LOITERING"
+
+
+def test_배회_영역에_오래_머물면_알린다(watch, monkeypatch):
+    # 초당 열 장으로 15초. 침입 영역은 두지 않아 배회만 본다.
+    sent = []
+    frames = [frame_at(i / 10) for i in range(150)]
+    monkeypatch.setattr(watch, "frames", lambda url, every: frames)
+
+    watch.watch(Detector([STANDING_IN._replace(track_id=4)]), "yolo11s",
+                areas=Areas(loiter=LOWER), post=sent.append)
+
+    assert [e["kind"] for e in sent] == ["LOITERING"]
+
+
+def test_침입과_배회는_따로_난다(watch, monkeypatch):
+    # 들어와서 오래 머물면 둘 다 난다. 대응 절차가 다르기 때문이다.
+    sent = []
+    frames = [frame_at(i / 10) for i in range(150)]
+    monkeypatch.setattr(watch, "frames", lambda url, every: frames)
+
+    watch.watch(Detector([STANDING_IN._replace(track_id=4)]), "yolo11s",
+                areas=Areas(intrusion=LOWER, loiter=LOWER), post=sent.append)
+
+    assert [e["kind"] for e in sent] == ["INTRUSION", "LOITERING"]
