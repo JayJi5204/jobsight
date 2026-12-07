@@ -1,0 +1,205 @@
+"""
+영상을 계속 보다가 침입을 백엔드에 알린다.
+
+**따로 도는 프로세스다.** 매뉴얼 질의응답(api.py)과 한 컨테이너에 넣으면 둘의 수명이
+묶인다. 탐지가 죽어도 /ask 는 살아야 하고, 반대도 그렇다.
+
+**사람을 따라가지 않는다.** 침입은 "영역 안에 누군가 있다"가 이어지면 되는 일이라,
+누가 누군지 몰라도 판정이 선다. 사람을 따라가는 일은 배회(체류 10초)에서야 필요하다 —
+그때까지는 틀릴 구석을 하나 덜 들고 가는 쪽이 낫다.
+
+**시각은 영상에서 읽는다.** 벽시계로 세면 프레임이 밀렸을 때 0.5초가 아닌 것을 0.5초로
+본다. 스트림 시각은 그 장이 실제로 찍힌 때라서, 늦게 도착해도 간격이 그대로 남는다.
+
+**한 번만 알린다.** 들어와 있는 동안 매 장 알리면 10초에 백 건이 쌓인다. 한 번 알리고,
+영역이 비면 다시 무장한다.
+
+    python -m jobsight.vision.watch
+    python -m jobsight.vision.watch --url rtsp://go2rtc:8554/CAM-002
+    python -m jobsight.vision.watch --hold 1.0
+"""
+
+import argparse
+import json
+import logging
+import os
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+
+from . import area
+from .stream import DEFAULT_URL, frames
+
+log = logging.getLogger(__name__)
+
+# 영역 안에 이만큼 이어서 있으면 침입이다. ARGOS·KISA 가 쓰는 값이다. 더 짧게 두면
+# 영역 선을 스치고 지나가는 사람이 걸리고, 길게 두면 뛰어 지나가는 사람을 놓친다.
+HOLD_SECONDS = 0.5
+
+# 서른 장 중 세 장에 한 번 — 초당 열 장. 0.5초를 보려면 다섯 장이면 넉넉하고,
+# 남는 시간은 열과 전력으로 돌려준다. (yolo11s 는 한 장에 9.4ms 다.)
+EVERY = 3
+
+KIND = "INTRUSION"
+
+TIMEOUT_SECONDS = 5
+
+# 영상이 끊겼을 때 다시 붙기까지 기다리는 시간.
+RECONNECT_SECONDS = 5
+
+
+def events_url():
+    """침입을 적어 보낼 주소."""
+
+    base = os.getenv("BACKEND_URL") or area.DEFAULT_BACKEND
+    return base.rstrip("/") + "/api/events"
+
+
+def key_of(url):
+    """주소에서 카메라 이름을 뽑는다. rtsp://go2rtc:8554/CAM-001 -> CAM-001"""
+
+    return url.rstrip("/").rsplit("/", 1)[-1]
+
+
+class Gate:
+    """
+    영역 안에 사람이 머문 시간을 세고, 알릴 때를 한 번 말해 준다.
+
+    상태는 둘뿐이다 — 언제부터 있었나(since), 이번 머묾을 이미 알렸나(fired).
+
+    **영상 시각이 뒤로 가면 처음부터 다시 센다.** 영상이 끊겨 다시 붙으면 스트림 시각이
+    0 부터 시작한다. 그대로 두면 since 가 끊기기 전 값으로 남아, 그 시각을 다시 지나기
+    까지 몇 분 동안 아무도 잡지 못한다.
+    """
+
+    def __init__(self, hold=HOLD_SECONDS):
+        self.hold = hold
+        self.since = None
+        self.fired = False
+
+    def look(self, inside, now_s):
+        """영역 안에 사람이 있나와 영상 시각을 넣는다. 알릴 때면 True 를 한 번 준다."""
+
+        if not inside:
+            self.since = None
+            self.fired = False
+            return False
+
+        if self.since is None or now_s < self.since:
+            self.since = now_s
+            self.fired = False
+
+        if self.fired or now_s - self.since < self.hold:
+            return False
+
+        self.fired = True
+        return True
+
+
+def event_of(stream_key, caught, model, at=None):
+    """
+    백엔드에 보낼 한 건.
+
+    신뢰도는 걸린 사람 중 가장 높은 것을 적는다. 여럿이 들어와도 사건은 하나이고,
+    나중에 문턱값을 다시 정할 때 보고 싶은 것은 가장 확실했던 쪽이다.
+    """
+
+    return {
+        "streamKey": stream_key,
+        "kind": KIND,
+        "detectedAt": (at or datetime.now(timezone.utc)).isoformat(),
+        "model": model,
+        "confidence": round(max(p.confidence for p in caught), 3) if caught else None,
+    }
+
+
+def send(event, url=None):
+    """침입 한 건을 백엔드에 적는다."""
+
+    request = urllib.request.Request(
+        url or events_url(),
+        data=json.dumps(event).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        return response.status
+
+
+def watch(detector, model, url=None, every=EVERY, stream_key=None, gate=None, areas=None, post=send):
+    """
+    영상이 끊길 때까지 보면서 침입을 알린다.
+
+    detector 와 model 을 밖에서 받는 것은, 이 함수를 시험할 때 GPU 를 세우지 않으려는
+    것이다. 끊기면 그대로 돌아 나간다 — 다시 붙는 일은 main 이 한다.
+    """
+
+    url = url or DEFAULT_URL
+    stream_key = stream_key or key_of(url)
+    gate = gate or Gate()
+    areas = areas or area.Areas()
+
+    for frame in frames(url, every=every):
+        if frame.image is None:
+            continue
+
+        polygon = areas.of(stream_key, area.INTRUSION)
+
+        # 영역이 없으면 판정하지 않는다. 세고 있던 것도 접는다 — 그리던 사람이 영역을
+        # 지웠는데 이미 센 시간으로 알리면, 없는 영역에서 침입이 난 것이 된다.
+        if not polygon:
+            gate.look(False, frame.stream_s)
+            continue
+
+        height, width = frame.image.shape[:2]
+        caught = area.intruders(polygon, detector.find(frame.image), width, height)
+
+        if not gate.look(bool(caught), frame.stream_s):
+            continue
+
+        log.info("%s 침입 - %d 명, 신뢰도 %.2f", stream_key, len(caught),
+                 max(p.confidence for p in caught))
+
+        try:
+            post(event_of(stream_key, caught, model))
+        except (urllib.error.URLError, OSError) as reason:
+            # 이 한 건은 여기서 사라진다. 다시 보내려면 보낼 것을 쌓아 두어야 하고,
+            # 그 전에 백엔드가 얼마나 끊기는지 봐야 한다. 지금은 세어만 둔다.
+            log.warning("침입을 적지 못했습니다 - %s", reason)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="영상을 보다가 침입을 알린다")
+    parser.add_argument("--url", default=DEFAULT_URL)
+    parser.add_argument("--every", type=int, default=EVERY)
+    parser.add_argument("--hold", type=float, default=HOLD_SECONDS)
+    args = parser.parse_args()
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+    # 여기서만 부른다. 위에 두면 이 파일을 불러오는 것만으로 numpy 와 torch 가 따라온다.
+    from .detect import Detector
+
+    detector = Detector()
+    model = os.path.basename(detector.weights).removesuffix(".pt")
+    stream_key = key_of(args.url)
+    gate = Gate(hold=args.hold)
+    areas = area.Areas()
+
+    log.info("%s 를 봅니다 - %s, %g초 유지, 세 장 중 한 장", stream_key, model, args.hold)
+
+    while True:
+        try:
+            watch(detector, model, url=args.url, every=args.every,
+                  stream_key=stream_key, gate=gate, areas=areas)
+            log.warning("영상이 끝났습니다. 다시 붙습니다")
+        except Exception:
+            log.exception("보다가 멈췄습니다. 다시 붙습니다")
+
+        time.sleep(RECONNECT_SECONDS)
+
+
+if __name__ == "__main__":
+    main()

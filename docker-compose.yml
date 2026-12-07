@@ -97,6 +97,20 @@ services:
       - pgvector
       - backend
 
+  watch:
+    build:
+      context: .
+      dockerfile: ai/Dockerfile
+    container_name: jobsight-watch
+    restart: unless-stopped
+    runtime: nvidia
+    environment:
+      BACKEND_URL: http://backend:8080
+    command: python -m jobsight.vision.watch
+    depends_on:
+      - backend
+      - go2rtc
+
   vllm:
     image: ghcr.io/nvidia-ai-iot/vllm:latest-jetson-thor
     container_name: jobsight-vllm
