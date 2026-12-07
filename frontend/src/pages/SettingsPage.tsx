@@ -1,17 +1,23 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { StatusDot } from '@/components/atoms/StatusDot'
 import { CameraCounters } from '@/components/molecules/CameraCounters'
 import { EmptyState } from '@/components/molecules/EmptyState'
 import { PlateTabs } from '@/components/molecules/PlateTabs'
+import { Group, Picker, ReadOnly, Row } from '@/components/molecules/SettingRow'
+import { AreaEditor } from '@/components/organisms/AreaEditor'
 import { EventRail } from '@/components/organisms/layout/EventRail'
 import { WorkspaceTemplate } from '@/components/templates/WorkspaceTemplate'
 import { fetchSystem } from '@/api/system'
+import { zoneOfCode } from '@/constants/zones'
+import { useCameras } from '@/hooks/useCameras'
+import type { ViewCamera } from '@/types/camera'
 import type { SystemInfo } from '@/types/system'
 import { spanInDays } from '@/utils/time'
 
 const TABS = [
   { value: 'storage', label: '저장소' },
   { value: 'server', label: '서버' },
+  { value: 'detection', label: '탐지' },
 ] as const
 
 type Tab = (typeof TABS)[number]['value']
@@ -31,12 +37,18 @@ const uptime = (s: number) => {
   return d > 0 ? `${d}일 ${h}시간` : h > 0 ? `${h}시간 ${m}분` : `${m}분`
 }
 
+/** 홈에 파인 칸의 높이. 탭을 옮겨도 줄이 흔들리지 않게 한다 */
+const PAD = 'flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-4 py-5 lg:gap-7 lg:px-7 lg:py-6'
+
 /**
- * 설정. 지금은 읽기만 한다 — 저장소가 얼마나 찼고 서버가 어떤 상태인지.
+ * 설정. 저장소와 서버는 읽기만 하고, 탐지에서는 영역을 그려 고친다.
  *
- * 고칠 수 있는 값은 아직 없다. 녹화 경로와 보존 기간은 서버 설정이 쥐고 있고,
- * 화면에서 바꿀 수 있는 것처럼 보이면 바꿨다고 착각하게 된다. 그래서 값은 입력칸이
- * 아니라 판에 파인 홈에 앉아 있다 — 홈에 앉은 것은 손대는 것이 아니다.
+ * 저장소·서버에서 고칠 수 있는 값은 없다. 녹화 경로와 보존 기간은 서버 설정이 쥐고
+ * 있고, 화면에서 바꿀 수 있는 것처럼 보이면 바꿨다고 착각하게 된다. 그래서 값은
+ * 입력칸이 아니라 판에 파인 홈에 앉아 있다 — 홈에 앉은 것은 손대는 것이 아니다.
+ *
+ * 탐지만 쓰는 탭이다. 침입과 배회를 어디서 볼지는 현장마다 다르고 서버 설정으로는
+ * 정할 수 없어서, 여기서 그려 넣는다.
  *
  * 양쪽 기둥은 다른 화면과 같이 선다 — 장비를 손보는 중에도 경보는 놓치면 안 된다.
  * 카메라 목록이나 경보 줄을 누르면 그 카메라의 실시간으로 간다.
@@ -74,18 +86,105 @@ export function SettingsPage() {
       <main className="plate plate-grain plate-screws flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <PlateTabs tabs={TABS} value={tab} onChange={setTab} label="설정 구역" />
 
-        {system === null ? (
+        {/* 탐지는 장비 상태를 쓰지 않는다. 그쪽이 안 와도 영역은 고칠 수 있어야 한다 */}
+        {tab === 'detection' ? (
+          /* 좁은 화면에서 28px 씩 양쪽을 비우면 값 상자에 남는 폭이 그만큼 준다 */
+          <div className={PAD}>
+            <Detection />
+          </div>
+        ) : system === null ? (
           <EmptyState bare icon={failed ? 'alert' : 'camera'} title={failed ? '장비 상태를 불러오지 못했습니다' : '불러오는 중…'}>
             {failed && <p>운영 서버가 떠 있는지 확인하세요.</p>}
           </EmptyState>
         ) : (
-          /* 좁은 화면에서 28px 씩 양쪽을 비우면 값 상자에 남는 폭이 그만큼 준다 */
-          <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-4 py-5 lg:gap-7 lg:px-7 lg:py-6">
+          <div className={PAD}>
             {tab === 'storage' ? <Storage system={system} /> : <Server system={system} />}
           </div>
         )}
       </main>
     </WorkspaceTemplate>
+  )
+}
+
+interface ZoneGroup {
+  code: string
+  name: string
+  cameras: ViewCamera[]
+}
+
+/**
+ * 등록된 카메라가 있는 구역만 묶는다.
+ *
+ * 벽 화면은 구역 스물다섯을 다 세운다 — 거기서는 "자리가 비었다"가 정보다. 여기서는
+ * 그릴 바탕이 있느냐만 중요해서, 카메라가 없는 구역을 세우면 고를 수 없는 줄이 된다.
+ */
+function groupZones(cameras: ViewCamera[]): ZoneGroup[] {
+  const by = new Map<string, ZoneGroup>()
+
+  for (const camera of cameras) {
+    const zone = zoneOfCode(camera.zone)
+    const code = zone?.code ?? camera.zone
+    const got = by.get(code)
+    if (got) got.cameras.push(camera)
+    else by.set(code, { code, name: zone?.name ?? camera.zone, cameras: [camera] })
+  }
+
+  return [...by.values()].sort((a, b) => a.name.localeCompare(b.name, 'ko'))
+}
+
+/** 탐지 영역. 구역으로 좁히고, 그 구역의 카메라를 골라 그린다 */
+function Detection() {
+  const { status, cameras } = useCameras()
+  const zones = useMemo(() => groupZones(cameras), [cameras])
+
+  const [zoneCode, setZoneCode] = useState<string | null>(null)
+  const [streamKey, setStreamKey] = useState<string | null>(null)
+
+  // 고른 것이 목록에서 사라질 수 있다 — 카메라가 빠지면 첫 자리로 돌아간다
+  const zone = zones.find((z) => z.code === zoneCode) ?? zones[0] ?? null
+  const camera = zone?.cameras.find((c) => c.streamKey === streamKey) ?? zone?.cameras[0] ?? null
+
+  if (status === 'loading') {
+    return <EmptyState bare icon="camera" title="불러오는 중…" />
+  }
+
+  if (zone === null || camera === null) {
+    return (
+      <EmptyState bare icon="cameraOff" title="등록된 카메라가 없습니다">
+        <p>카메라가 등록되면 그 영상 위에 침입·배회 영역을 그릴 수 있습니다.</p>
+      </EmptyState>
+    )
+  }
+
+  return (
+    <>
+      <Group title="탐지 영역">
+        <Row
+          label="구역"
+          aside={<span className="type-caption text-muted tabular-nums">카메라 {zone.cameras.length}대</span>}
+        >
+          <Picker
+            label="구역 고르기"
+            value={zone.code}
+            options={zones.map((z) => ({ value: z.code, label: z.name }))}
+            onChange={(code) => {
+              setZoneCode(code)
+              setStreamKey(null)
+            }}
+          />
+        </Row>
+        <Row label="카메라">
+          <Picker
+            label="카메라 고르기"
+            value={camera.streamKey}
+            options={zone.cameras.map((c) => ({ value: c.streamKey, label: `${c.streamKey} · ${c.location}` }))}
+            onChange={setStreamKey}
+          />
+        </Row>
+        {/* 카메라를 바꾸면 그 카메라의 영역을 새로 받아야 한다 */}
+        <AreaEditor key={camera.streamKey} streamKey={camera.streamKey} />
+      </Group>
+    </>
   )
 }
 
@@ -165,41 +264,5 @@ function Server({ system }: { system: SystemInfo }) {
         </ReadOnly>
       </Row>
     </Group>
-  )
-}
-
-/** 구역 하나. 머리줄에 이름이 선다 */
-function Group({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section>
-      <div className="border-b border-line pb-3">
-        <h3 className="type-title text-ink">{title}</h3>
-      </div>
-      {children}
-    </section>
-  )
-}
-
-/** 값 한 줄. 왼쪽은 이름, 가운데는 값, 오른쪽은 등 */
-function Row({ label, children, aside }: { label: string; children: ReactNode; aside?: ReactNode }) {
-  return (
-    <div className="grid items-center gap-2 border-b border-white/4 py-4 md:grid-cols-[16.25rem_1fr_auto] md:gap-5">
-      <p className="type-body text-ink">{label}</p>
-      {/* 좁은 화면에서는 이름이 윗줄, 값과 등이 아랫줄 한 줄에 선다.
-          md:contents 로 이 묶음을 넓은 화면에서는 없애 격자 둘째·셋째 칸이 제자리에 놓이게 한다 */}
-      <div className="flex min-w-0 items-center gap-2.5 md:contents">
-        <div className="min-w-0 max-w-105 flex-1">{children}</div>
-        {aside !== undefined && <div className="flex shrink-0 items-center gap-2.5">{aside}</div>}
-      </div>
-    </div>
-  )
-}
-
-/** 바꿀 수 없는 값. 홈에 파인 채 앉아 있다 */
-function ReadOnly({ children }: { children: ReactNode }) {
-  return (
-    <p className="sunk flex h-10 items-center overflow-hidden px-3.5 type-body text-muted tabular-nums">
-      <span className="truncate">{children}</span>
-    </p>
   )
 }
