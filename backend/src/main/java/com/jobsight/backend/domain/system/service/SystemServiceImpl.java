@@ -1,15 +1,22 @@
 package com.jobsight.backend.domain.system.service;
 
+import com.jobsight.backend.domain.camera.repository.CameraRepository;
 import com.jobsight.backend.domain.recording.config.RecordingProperties;
+import com.jobsight.backend.domain.system.config.SystemProperties;
+import com.jobsight.backend.domain.system.dto.response.StreamStateResponse;
 import com.jobsight.backend.domain.system.dto.response.SystemResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.stream.Stream;
 
 @Slf4j
@@ -20,8 +27,15 @@ public class SystemServiceImpl implements SystemService {
     private static final double GB = 1024.0 * 1024 * 1024;
     private static final double HOUR_MS = 3_600_000.0;
 
+    private static final ParameterizedTypeReference<Map<String, StreamStateResponse>> STREAM_MAP =
+            new ParameterizedTypeReference<>() {
+            };
+
     private final RecordingProperties recordingProperties;
+    private final SystemProperties systemProperties;
+    private final CameraRepository cameraRepository;
     private final HostProbe hostProbe;
+    private final RestClient restClient = RestClient.create();
 
     @Override
     public SystemResponse systemInfo() {
@@ -31,6 +45,7 @@ public class SystemServiceImpl implements SystemService {
         fillStorage(response.getStorage(), root);
         fillRecording(response.getRecording(), root);
         response.setHost(hostProbe.read());
+        fillChannels(response.getChannels());
         response.getRetention().setRecordDays(recordingProperties.getKeepDays());
 
         return response;
@@ -73,6 +88,30 @@ public class SystemServiceImpl implements SystemService {
             recording.setSpanHours(count[0] == 0 ? null : round((System.currentTimeMillis() - oldest[0]) / HOUR_MS));
         } catch (IOException e) {
             log.warn("녹화 폴더를 훑지 못했습니다 - {} {}", root, e.getMessage());
+        }
+    }
+
+    private void fillChannels(SystemResponse.Channels channels) {
+        channels.setTotal((int) cameraRepository.count());
+        channels.setWatching(countWatching());
+    }
+
+    // go2rtc 가 죽어도 서버 탭은 떠야 한다. 못 세면 0 으로 둔다
+    private int countWatching() {
+        try {
+            Map<String, StreamStateResponse> streams = restClient.get()
+                    .uri(systemProperties.getGo2rtcUrl() + "/api/streams")
+                    .retrieve()
+                    .body(STREAM_MAP);
+
+            if (streams == null) {
+                return 0;
+            }
+
+            return (int) streams.values().stream().filter(StreamStateResponse::live).count();
+        } catch (RestClientException e) {
+            log.warn("go2rtc 상태를 받지 못했습니다 - {}", e.getMessage());
+            return 0;
         }
     }
 

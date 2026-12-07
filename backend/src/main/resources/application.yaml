@@ -29,6 +29,9 @@ jobsight:
     dir: ${RECORDING_DIR}
     keep-days: 7
 
+  system:
+    go2rtc-url: http://go2rtc:1984
+
 logging:
   level:
     root: info
