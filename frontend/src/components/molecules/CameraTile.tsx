@@ -3,7 +3,7 @@ import { STATE_LABEL } from '@/components/atoms/StatusDot'
 import { CameraStream } from '@/components/molecules/CameraStream'
 import { useClock } from '@/hooks/useClock'
 import type { SlotView } from '@/hooks/useZones'
-import { hasFreshOpen, useEvents } from '@/store/events'
+import { hasRunningOpen, useEvents } from '@/store/events'
 import { clearStreamState, setStreamState, useStreamStates } from '@/store/streamStatus'
 import { fmtTime } from '@/utils/time'
 import type { CameraState } from '@/types/camera'
@@ -58,8 +58,8 @@ export function CameraTile({ slot, focused = false, onToggleFocus }: Props) {
   // 실물이 없는 자리는 물어볼 데가 없다. 모른다고 하지 않고 없다고 한다
   const stream: CameraState = cameraId === null ? 'lost' : (states.get(cameraId) ?? 'connecting')
   const alarm = ALARMS.find((s) => s === slot.state)
-  // 깜빡임은 방금 난 것에만 준다. 오래 묵은 미확인은 테두리를 켜 두기만 한다
-  const beating = cameraId !== null && hasFreshOpen(events, cameraId, now.getTime())
+  // 깜빡임은 지금 이어지는 중인 것에만 준다. 끝난 뒤의 미확인은 테두리를 켜 두기만 한다
+  const beating = cameraId !== null && hasRunningOpen(events, cameraId, now.getTime())
   const connecting = stream === 'connecting'
   const blank = stream !== 'live'
 

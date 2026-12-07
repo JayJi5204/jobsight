@@ -113,30 +113,37 @@ export function openSeverityByCamera(events: DetectionEvent[]): Map<number, Seve
 }
 
 /**
- * 방금 난 것으로 보는 시간. 테두리가 깜빡이는 동안이다.
+ * 끝났다는 말을 못 받은 사건이라도 이만큼 지나면 깜빡임을 멈춘다.
  *
- * 목록을 10초마다 받으니 들어온 사건은 이미 그만큼 묵은 것일 수 있다. 그것을 빼고도
- * 벽에 걸린 화면을 올려다볼 틈은 남아야 한다.
+ * 탐지가 끝을 알리지 않는 종류(추락·화재)와, 보낸 것이 중간에 사라진 경우를 막는
+ * 울타리다. 이것이 없으면 그런 사건 하나가 다시 영영 깜빡인다.
  */
-const FRESH_MS = 60_000
+const STALE_MS = 10 * 60_000
 
 /**
- * 이 카메라에 방금 난 미확인 사건이 있나.
+ * 이 카메라에서 지금 이어지는 중인 미확인 사건이 있나.
+ *
+ * `endedAt` 은 탐지가 영역이 빈 것을 보고 찍는다. 비어 있다는 것은 그 사람이 아직
+ * 영역 안에 있다는 뜻이고, 그때만 깜빡인다.
  *
  * 확인 안 됐다는 것과 지금 벌어지는 중이라는 것은 다르다. 침입은 한 번 들어올 때 한 건이라
  * 사람이 계속 서 있어도 건수가 늘지 않고, 아무도 확인을 누르지 않으면 그 한 건이 밤새
  * OPEN 으로 남는다. 그동안 테두리가 계속 깜빡이면 깜빡임은 아무 말도 하지 않게 된다 —
  * 늘 깜빡이는 화면에서는 방금 난 것을 골라낼 수가 없다.
  *
- * 그래서 깜빡임은 방금 난 것에만 주고, 오래된 미확인은 테두리를 켜 두기만 한다.
+ * 그래서 깜빡임은 이어지는 중인 것에만 주고, 끝난 뒤의 미확인은 테두리를 켜 두기만 한다.
  */
-export function hasFreshOpen(
+export function hasRunningOpen(
   events: DetectionEvent[],
   cameraId: number,
   now: number,
-  within = FRESH_MS,
+  stale = STALE_MS,
 ): boolean {
   return events.some(
-    (e) => e.cameraId === cameraId && e.status === 'OPEN' && now - Date.parse(e.detectedAt) <= within,
+    (e) =>
+      e.cameraId === cameraId &&
+      e.status === 'OPEN' &&
+      !e.endedAt &&
+      now - Date.parse(e.detectedAt) < stale,
   )
 }
