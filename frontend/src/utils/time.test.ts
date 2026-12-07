@@ -1,5 +1,28 @@
 import { describe, expect, it } from 'vitest'
 
+import { spanInDays } from './time'
+
+describe('spanInDays', () => {
+  it('날과 시간으로 쪼갠다', () => {
+    expect(spanInDays(50)).toBe('2일 2시간')
+  })
+
+  it('시간이 딱 떨어지면 날만 쓴다', () => {
+    expect(spanInDays(48)).toBe('2일')
+  })
+
+  it('하루가 안 되면 시간만 쓴다', () => {
+    expect(spanInDays(5)).toBe('5시간')
+    expect(spanInDays(0)).toBe('0시간')
+  })
+
+  it('나머지가 24 로 올라가도 날로 넘긴다', () => {
+    // 167.7 을 날과 나머지로 따로 반올림하면 「6일 24시간」이 된다
+    expect(spanInDays(167.7)).toBe('7일')
+    expect(spanInDays(23.6)).toBe('1일')
+  })
+})
+
 import { fmtAgo, fmtDate, fmtDateParam, fmtStamp, sameDay } from './time'
 
 const d = new Date(2026, 10, 9, 7, 5, 3)

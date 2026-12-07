@@ -42,3 +42,18 @@ export const fmtDayFull = (d: Date) => `${d.getFullYear()}년 ${d.getMonth() + 1
 
 /** 같은 날인지 가르는 열쇠 */
 export const dayKeyOf = (iso: string) => new Date(iso).toDateString()
+
+/**
+ * 2일 23시간. 보존 일수와 나란히 놓고 견주려면 같은 단위여야 한다.
+ *
+ * **시간을 먼저 반올림한 뒤 나눈다.** 나머지를 따로 반올림하면 167.7 시간이
+ * 「6일 24시간」이 된다 — 23.7 이 24 로 올라가면서 날로 넘어가지 못하기 때문이다.
+ */
+export const spanInDays = (hours: number) => {
+  const total = Math.round(hours)
+  const d = Math.floor(total / 24)
+  const h = total % 24
+
+  if (d === 0) return `${h}시간`
+  return h === 0 ? `${d}일` : `${d}일 ${h}시간`
+}
