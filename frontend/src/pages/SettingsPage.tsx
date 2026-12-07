@@ -134,7 +134,7 @@ function Storage({ system }: { system: SystemInfo }) {
         <ReadOnly>{system.retention ? `${system.retention.recordDays}일` : '—'}</ReadOnly>
       </Row>
       <Row label="사건 보존">
-        <ReadOnly>{system.retention ? `${system.retention.eventDays}일` : '—'}</ReadOnly>
+        <ReadOnly>{system.retention?.eventDays !== undefined ? `${system.retention.eventDays}일` : '—'}</ReadOnly>
       </Row>
     </Group>
   )
