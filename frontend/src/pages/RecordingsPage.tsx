@@ -139,6 +139,15 @@ export function RecordingsPage() {
   const totalSec = viewing ? (viewing.end - viewing.start) / 1000 : 0
   const atSec = viewing ? Math.max(0, Math.min(totalSec, (playhead - viewing.start) / 1000)) : 0
 
+  // 이 칸 안에서 난 사건. 한 시간 띠에만 세워 두면, 지금 보고 있는 5분 안의 어디서
+  // 났는지는 보이지 않는다 — 띠에서 5분은 1/12 라 사건 하나가 칸 전체처럼 보인다.
+  const slotEvents = viewing
+    ? dayEvents.filter((e) => {
+        const at = Date.parse(e.detectedAt)
+        return at >= viewing.start && at < viewing.end
+      })
+    : []
+
   let screen
   if (rec.status === 'loading')
     screen = (
@@ -246,6 +255,8 @@ export function RecordingsPage() {
         <PlaybackBar
           atSec={scrubSec ?? atSec}
           totalSec={totalSec}
+          events={slotEvents}
+          startedAt={viewing?.start ?? 0}
           disabled={!viewing}
           onScrub={setScrubSec}
           onSeek={(sec) => viewing && seek(viewing.start + sec * 1000)}
