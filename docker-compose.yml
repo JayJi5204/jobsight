@@ -89,11 +89,13 @@ services:
       PGPASSWORD: ${PGVECTOR_PASSWORD}
       HF_HOME: /models
       VLLM_URL: http://vllm:8000
+      BACKEND_URL: http://backend:8080
     volumes:
       - ./manual:/app/manual:ro
       - ai-models:/models
     depends_on:
       - pgvector
+      - backend
 
   vllm:
     image: ghcr.io/nvidia-ai-iot/vllm:latest-jetson-thor

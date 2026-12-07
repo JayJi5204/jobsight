@@ -1,4 +1,3 @@
-import json
 from collections import namedtuple
 
 import pytest
@@ -56,12 +55,65 @@ def test_설정에서_카메라별_영역을_꺼낸다(area):
     assert area.intrusion_of(areas, "없는카메라") is None
 
 
-def test_파일이_없으면_영역이_없는_것이다(area, tmp_path):
-    assert area.load(tmp_path / "없는파일.json") == {}
 
 
-def test_파일을_읽는다(area, tmp_path):
-    path = tmp_path / "areas.json"
-    path.write_text(json.dumps({"CAM-001": {"intrusion": LOWER}}), encoding="utf-8")
+def test_백엔드_주소를_환경에서_받는다(area, monkeypatch):
+    monkeypatch.setenv("BACKEND_URL", "http://backend:8080/")
 
-    assert area.intrusion_of(area.load(path), "CAM-001") == LOWER
+    assert area.endpoint_of() == "http://backend:8080/api/cameras/areas"
+
+
+def test_처음에는_받아_온다(area):
+    areas = area.Areas(source=lambda: {"CAM-001": {"intrusion": LOWER}})
+
+    assert areas.of("CAM-001") == LOWER
+
+
+def test_간격_안에서는_다시_묻지_않는다(area):
+    # 초당 서른 장이 들어온다. 매 장 물으면 백엔드가 그 횟수를 그대로 받는다.
+    calls = []
+
+    def source():
+        calls.append(1)
+        return {"CAM-001": {"intrusion": LOWER}}
+
+    clock = iter([0, 1, 2, 100])
+    areas = area.Areas(every=30, clock=lambda: next(clock), source=source)
+
+    areas.current()
+    areas.current()
+    areas.current()
+
+    assert len(calls) == 1
+
+    areas.current()
+
+    assert len(calls) == 2
+
+
+def test_못_받으면_들고_있던_것을_쓴다(area):
+    # 백엔드가 잠깐 끊긴 것과, 영역이 없어서 아무도 못 잡는 것은 다른 일이다.
+    alive = [True]
+
+    def source():
+        if not alive[0]:
+            raise OSError("백엔드가 죽었다")
+        return {"CAM-001": {"intrusion": LOWER}}
+
+    clock = iter([0, 100])
+    areas = area.Areas(every=30, clock=lambda: next(clock), source=source)
+
+    assert areas.of("CAM-001") == LOWER
+
+    alive[0] = False
+
+    assert areas.of("CAM-001") == LOWER
+
+
+def test_처음부터_못_받으면_영역이_없다(area):
+    def source():
+        raise OSError("백엔드가 아직 안 섰다")
+
+    areas = area.Areas(source=source)
+
+    assert areas.of("CAM-001") is None
