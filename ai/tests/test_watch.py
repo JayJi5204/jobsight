@@ -40,6 +40,19 @@ class Detector:
         return self.people
 
 
+class Leaving(Detector):
+    """앞의 몇 장에만 사람이 있다. 그 뒤로는 나간 것이다."""
+
+    def __init__(self, people, until):
+        super().__init__(people)
+        self.until = until
+        self.looked = 0
+
+    def follow(self, image):
+        self.looked += 1
+        return self.people if self.looked <= self.until else []
+
+
 class Areas:
     """area.Areas 자리에 끼운다. 늘 같은 영역을 준다."""
 
@@ -316,3 +329,107 @@ def test_침입과_배회는_따로_난다(watch, monkeypatch):
                 areas=Areas(intrusion=LOWER, loiter=LOWER), post=sent.append)
 
     assert [e["kind"] for e in sent] == ["INTRUSION", "LOITERING"]
+
+
+def test_알린_적_없으면_비었다고_하지_않는다(watch):
+    gate = watch.Gate()
+
+    gate.look(False, 0.0)
+    gate.look(False, 10.0)
+
+    assert gate.done() is False
+
+
+def test_알린_뒤_영역이_비면_비었다고_한다(watch):
+    gate = watch.Gate(hold=0.5, clear=3.0)
+
+    gate.look(True, 0.0)
+    assert gate.look(True, 0.6) is True
+
+    # 비자마자는 아니다. 한 장 비는 것으로 끝났다고 하면, 영역 가에 선 사람 하나가
+    # 1초마다 사건을 열고 닫는다.
+    gate.look(False, 1.0)
+    assert gate.done() is False
+
+    gate.look(False, 4.1)
+    assert gate.done() is True
+
+
+def test_비었다는_말은_한_번만_한다(watch):
+    gate = watch.Gate(hold=0.5, clear=3.0)
+
+    gate.look(True, 0.0)
+    gate.look(True, 0.6)
+
+    # 비기 시작한 장과 3초를 채운 장, 둘 다 있어야 한다.
+    gate.look(False, 4.0)
+    gate.look(False, 7.1)
+
+    assert gate.done() is True
+    assert gate.done() is False
+
+    gate.look(False, 8.0)
+    assert gate.done() is False
+
+
+def test_영상이_끊기면_알린_사건은_끝난_것으로_본다(watch):
+    gate = watch.Gate(hold=0.5)
+
+    gate.look(True, 100.0)
+    gate.look(True, 100.6)
+
+    # 다시 붙어 스트림 시각이 0 으로 돌아왔다.
+    gate.look(False, 0.0)
+
+    assert gate.done() is True
+
+
+def test_배회도_알린_사람이_나가야_비었다고_한다(watch):
+    dwell = watch.Dwell(hold=1.0, clear=3.0)
+
+    dwell.look([7], 0.0)
+    assert dwell.look([7], 1.1) == [7]
+
+    dwell.look([], 2.0)
+    assert dwell.done() is False
+
+    dwell.look([], 5.0)
+    assert dwell.done() is True
+
+
+def test_하나만_나가면_빈_것이_아니다(watch):
+    dwell = watch.Dwell(hold=1.0, clear=3.0)
+
+    dwell.look([7, 8], 0.0)
+    assert sorted(dwell.look([7, 8], 1.1)) == [7, 8]
+
+    # 8 번만 나갔다. 7 번은 아직 서성인다.
+    for t in range(20, 60):
+        dwell.look([7], t / 10)
+
+    assert dwell.done() is False
+
+
+def test_영역이_비면_비었다고_보낸다(watch, monkeypatch):
+    # 10초를 서 있다가 나간다. 나간 뒤로도 영역이 이어서 비어야 보낸다.
+    sent = []
+    cleared = []
+    monkeypatch.setattr(watch, "frames", lambda url, every: [frame_at(i / 10) for i in range(200)])
+
+    watch.watch(Leaving([STANDING_IN], 100), "yolo11s", areas=Areas(LOWER),
+                post=sent.append, clear=cleared.append)
+
+    assert [e["kind"] for e in sent] == ["INTRUSION"]
+    assert len(cleared) == 1
+    assert cleared[0]["kind"] == "INTRUSION"
+    assert cleared[0]["streamKey"] == "CAM-001"
+    assert cleared[0]["clearedAt"]
+
+
+def test_아무도_안_들어왔으면_비었다는_말도_없다(watch, monkeypatch):
+    cleared = []
+    monkeypatch.setattr(watch, "frames", lambda url, every: [frame_at(i / 10) for i in range(200)])
+
+    watch.watch(Detector([]), "yolo11s", areas=Areas(LOWER), post=[].append, clear=cleared.append)
+
+    assert cleared == []

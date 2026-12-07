@@ -15,6 +15,11 @@
 뒤에는 영역이 몇 초 이어서 비어야 다음 사건을 받는다 — 한 장 비는 것으로 무장을 풀면
 영역 가에 선 사람 하나가 1초마다 새 사건을 만든다.
 
+**끝났다는 말은 따로 한다.** 사건을 적는 순간에는 그것이 언제 끝날지 알 수 없다.
+영역이 조용해진 것을 보고 나서야 끝난 줄 안다. 그래서 영역이 비면 백엔드에 따로 알리고,
+어느 사건을 닫을지는 백엔드가 고른다 — 여기서 사건 번호를 들고 있으면 영상이 끊길
+때마다 잃고, 잃은 번호의 사건은 영영 안 닫힌다.
+
     python -m jobsight.vision.watch
     python -m jobsight.vision.watch --url rtsp://go2rtc:8554/CAM-002
     python -m jobsight.vision.watch --hold 1.0
@@ -67,10 +72,36 @@ def events_url():
     return base.rstrip("/") + "/api/events"
 
 
+def clear_url():
+    """영역이 빈 것을 적어 보낼 주소."""
+
+    return events_url() + "/clear"
+
+
 def key_of(url):
     """주소에서 카메라 이름을 뽑는다. rtsp://go2rtc:8554/CAM-001 -> CAM-001"""
 
     return url.rstrip("/").rsplit("/", 1)[-1]
+
+
+class Watcher:
+    """
+    영역 하나를 지켜보는 것들의 바탕.
+
+    비었다는 말은 한 번만 해야 한다. 매 장 하면 1초에 열 번 같은 말을 보내고, 아예 안
+    하면 사건이 영영 안 닫힌다. 그래서 할 말을 쌓아 두었다가, 묻는 쪽이 한 번 가져간다.
+    """
+
+    over = False
+
+    def done(self):
+        """비었다고 말할 차례인가. 한 번 알린 영역이 조용해졌을 때만 한 번 참이다."""
+
+        if not self.over:
+            return False
+
+        self.over = False
+        return True
 
 
 class Stay:
@@ -82,7 +113,7 @@ class Stay:
         self.fired = False
 
 
-class Dwell:
+class Dwell(Watcher):
     """
     사람마다 영역 안에 머문 시간을 세고, 오래 머물면 한 번 알린다.
 
@@ -105,12 +136,16 @@ class Dwell:
         self.hold = hold
         self.clear = clear
         self.seen = {}
+        self.over = False
         self.at = None
 
     def look(self, inside, now_s):
         """지금 영역 안에 있는 사람들의 번호를 넣는다. 알릴 번호들을 돌려준다."""
 
         if self.at is not None and now_s < self.at:
+            if any(s.fired for s in self.seen.values()):
+                self.over = True
+
             self.seen.clear()
 
         self.at = now_s
@@ -130,13 +165,21 @@ class Dwell:
                 stay.fired = True
                 say.append(track_id)
 
-        for track_id in [k for k, s in self.seen.items() if now_s - s.last >= self.clear]:
+        gone = [k for k, s in self.seen.items() if now_s - s.last >= self.clear]
+        told = any(self.seen[k].fired for k in gone)
+
+        for track_id in gone:
             del self.seen[track_id]
+
+        # 알린 사람이 다 나가고 영역까지 비어야 비었다고 한다. 둘이 서성이다 하나만
+        # 나간 것은 빈 것이 아니다.
+        if told and not self.seen:
+            self.over = True
 
         return say
 
 
-class Gate:
+class Gate(Watcher):
     """
     영역 안에 사람이 머문 시간을 세고, 알릴 때를 한 번 말해 준다.
 
@@ -166,12 +209,19 @@ class Gate:
         self.since = None
         self.empty_since = None
         self.fired = False
+        self.over = False
         self.at = None
 
     def look(self, inside, now_s):
         """영역 안에 사람이 있나와 영상 시각을 넣는다. 알릴 때면 True 를 한 번 준다."""
 
         if self.at is not None and now_s < self.at:
+            # 다시 붙은 것이다. 그 전에 알린 사건은 여기서 끝난 것으로 본다 — 영상이
+            # 끊긴 동안 그 사람이 나갔는지는 알 길이 없고, 모르는 채로 두면 테두리가
+            # 영영 깜빡인다.
+            if self.fired:
+                self.over = True
+
             self.since = None
             self.empty_since = None
             self.fired = False
@@ -184,6 +234,9 @@ class Gate:
 
             # 이만큼 이어서 비었으면 그 사건은 끝난 것이다. 다음 사람을 받는다.
             if now_s - self.empty_since >= self.clear:
+                if self.fired:
+                    self.over = True
+
                 self.since = None
                 self.fired = False
 
@@ -224,6 +277,22 @@ def event_of(stream_key, caught, model, kind=KIND_INTRUSION, at=None):
     }
 
 
+def clear_of(stream_key, kind, at=None):
+    """
+    영역이 비었다고 보낼 한 마디.
+
+    어느 사건을 닫을지는 적지 않는다. 카메라와 종류만 보내면 백엔드가 아직 안 닫힌
+    것을 모두 닫는다. 그래서 다시 붙어 세던 것을 다 잃은 뒤에도, 영역이 한 번 비기만
+    하면 묵은 사건까지 함께 풀린다.
+    """
+
+    return {
+        "streamKey": stream_key,
+        "kind": kind,
+        "clearedAt": (at or datetime.now(timezone.utc)).isoformat(),
+    }
+
+
 def send(event, url=None):
     """침입 한 건을 백엔드에 적는다."""
 
@@ -236,6 +305,12 @@ def send(event, url=None):
 
     with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
         return response.status
+
+
+def send_clear(body, url=None):
+    """영역이 비었다고 백엔드에 적는다."""
+
+    return send(body, url or clear_url())
 
 
 def tell(post, stream_key, caught, model, kind, name):
@@ -252,8 +327,25 @@ def tell(post, stream_key, caught, model, kind, name):
         log.warning("%s 사건을 적지 못했습니다 - %s", name, reason)
 
 
+def quiet(clear, stream_key, gate, dwell):
+    """비워진 영역이 있으면 비었다고 알린다."""
+
+    for watcher, kind, name in ((gate, KIND_INTRUSION, "침입"), (dwell, KIND_LOITERING, "배회")):
+        if not watcher.done():
+            continue
+
+        log.info("%s %s 영역이 비었습니다", stream_key, name)
+
+        try:
+            clear(clear_of(stream_key, kind))
+        except (urllib.error.URLError, OSError) as reason:
+            # 사건 하나와 달리 이것은 놓쳐도 된다. 다음에 영역이 비면 백엔드가 그때
+            # 안 닫힌 것을 모두 닫는다.
+            log.warning("%s 영역이 빈 것을 적지 못했습니다 - %s", name, reason)
+
+
 def watch(detector, model, url=None, every=EVERY, stream_key=None,
-          gate=None, dwell=None, areas=None, post=send):
+          gate=None, dwell=None, areas=None, post=send, clear=send_clear):
     """
     영상이 끊길 때까지 보면서 침입과 배회를 알린다.
 
@@ -280,6 +372,7 @@ def watch(detector, model, url=None, every=EVERY, stream_key=None,
         if not intrusion and not loiter:
             gate.look(False, frame.stream_s)
             dwell.look([], frame.stream_s)
+            quiet(clear, stream_key, gate, dwell)
             continue
 
         height, width = frame.image.shape[:2]
@@ -296,6 +389,8 @@ def watch(detector, model, url=None, every=EVERY, stream_key=None,
         for track_id in dwell.look(ids_of(staying), frame.stream_s):
             tell(post, stream_key, [p for p in staying if p.track_id == track_id],
                  model, KIND_LOITERING, "배회")
+
+        quiet(clear, stream_key, gate, dwell)
 
 
 def main():
