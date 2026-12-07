@@ -1,6 +1,7 @@
 package com.jobsight.backend.event;
 
 import com.jobsight.backend.TestcontainersConfiguration;
+import com.jobsight.backend.domain.event.dto.request.EventClearRequest;
 import com.jobsight.backend.domain.event.dto.request.EventCreateRequest;
 import com.jobsight.backend.domain.event.dto.request.EventEndRequest;
 import com.jobsight.backend.domain.event.dto.request.EventReviewRequest;
@@ -168,5 +169,95 @@ public class EventServiceTest {
         assertThat(saved.getStatus()).isEqualTo(EventStatus.FALSE_POSITIVE);
         assertThat(saved.getEndedAt()).isNotNull();
         assertThat(saved.getAckedAt()).isNull();
+    }
+
+    private EventClearRequest 비었다는_말(EventKind kind, OffsetDateTime clearedAt) {
+        EventClearRequest request = new EventClearRequest();
+        request.setStreamKey("CAM-001");
+        request.setKind(kind);
+        request.setClearedAt(clearedAt);
+
+        return request;
+    }
+
+    @Test
+    void 영역이_비면_안_끝난_사건이_닫힌다() {
+        Long id = 사건_하나();
+
+        service.clear(비었다는_말(EventKind.FALL, now));
+
+        EventEntity saved = repository.findById(id).orElseThrow();
+
+        log.info("비움 - status = {} endedAt = {}", saved.getStatus(), saved.getEndedAt());
+
+        assertThat(saved.getEndedAt()).isNotNull();
+        assertThat(saved.getStatus()).isEqualTo(EventStatus.OPEN);
+    }
+
+    @Test
+    void 다른_종류는_건드리지_않는다() {
+        Long id = 사건_하나();
+
+        service.clear(비었다는_말(EventKind.INTRUSION, now));
+
+        assertThat(repository.findById(id).orElseThrow().getEndedAt()).isNull();
+    }
+
+    @Test
+    void 이미_끝난_사건은_다시_닫지_않는다() {
+        Long id = 사건_하나();
+
+        service.clear(비었다는_말(EventKind.FALL, now.minusMinutes(1)));
+
+        OffsetDateTime first = repository.findById(id).orElseThrow().getEndedAt();
+
+        service.clear(비었다는_말(EventKind.FALL, now));
+
+        assertThat(repository.findById(id).orElseThrow().getEndedAt()).isEqualTo(first);
+    }
+
+    @Test
+    void 난_때보다_이른_시각은_적지_않는다() {
+        Long id = 사건_하나();
+
+        service.clear(비었다는_말(EventKind.FALL, now.minusMinutes(10)));
+
+        EventEntity saved = repository.findById(id).orElseThrow();
+
+        log.info("이른 시각 - detectedAt = {} endedAt = {}", saved.getDetectedAt(), saved.getEndedAt());
+
+        assertThat(saved.getEndedAt()).isEqualTo(saved.getDetectedAt());
+    }
+
+    @Test
+    void 종료는_탐지가_적어_둔_시각을_덮지_않는다() {
+        Long id = 사건_하나();
+
+        service.clear(비었다는_말(EventKind.FALL, now.minusMinutes(1)));
+
+        OffsetDateTime cleared = repository.findById(id).orElseThrow().getEndedAt();
+
+        EventEndRequest request = new EventEndRequest();
+        request.setEndedAt(now);
+        service.end(id, request);
+
+        EventEntity saved = repository.findById(id).orElseThrow();
+
+        log.info("종료 - status = {} endedAt = {}", saved.getStatus(), saved.getEndedAt());
+
+        assertThat(saved.getStatus()).isEqualTo(EventStatus.ENDED);
+        assertThat(saved.getEndedAt()).isEqualTo(cleared);
+    }
+
+    @Test
+    void 모르는_카메라가_비었다고_하면_거절한다() {
+        EventClearRequest request = 비었다는_말(EventKind.FALL, now);
+        request.setStreamKey("CAM-없음");
+
+        BusinessException thrown = catchThrowableOfType(BusinessException.class, () -> service.clear(request));
+
+        log.info("거부됨 = {} / {}", thrown.getErrorCode(), thrown.getMessage());
+
+        assertThat(thrown.getErrorCode()).isEqualTo(ErrorCode.CAMERA_NOT_FOUND);
     }
 }

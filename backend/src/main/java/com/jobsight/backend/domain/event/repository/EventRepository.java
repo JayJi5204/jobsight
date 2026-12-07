@@ -29,4 +29,14 @@ public interface EventRepository extends JpaRepository<EventEntity, Long> {
                              @Param("status") EventStatus status,
                              Pageable pageable
     );
+
+    // 아직 안 끝난 사건. 끝난 것은 endedAt 이 차 있다.
+    @Query("""
+            SELECT e FROM EventEntity e
+            WHERE   e.cameraId = :cameraId
+            AND     e.kind = :kind
+            AND     e.endedAt IS NULL
+            ORDER BY e.detectedAt
+            """)
+    List<EventEntity> running(@Param("cameraId") Long cameraId, @Param("kind") EventKind kind);
 }

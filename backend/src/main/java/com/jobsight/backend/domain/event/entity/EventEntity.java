@@ -53,8 +53,19 @@ public class EventEntity {
         this.confidence = confidence;
     }
 
+    // 상황이 끝난 시각만 적는다. status 는 건드리지 않는다 — 사람이 나간 것과
+    // 당직자가 확인한 것은 다른 일이다.
+    public void clear(OffsetDateTime clearedAt) {
+        this.endedAt = clearedAt;
+    }
+
     public void end(OffsetDateTime endedAt) {
-        this.endedAt = endedAt;
+        // 탐지가 적어 둔 시각이 있으면 그대로 둔다. 당직자가 한 시간 뒤에 눌러도
+        // 상황이 끝난 때까지 그때로 밀리지는 않는다.
+        if (this.endedAt == null) {
+            this.endedAt = endedAt;
+        }
+
         this.status = EventStatus.ENDED;
     }
 
