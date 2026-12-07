@@ -9,13 +9,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.stream.Stream;
 
-/**
- * 리눅스 호스트를 읽는다. jobsight 가 무엇인지는 모른다 — `/proc` 과 `/host` 의 파일 형식만 안다.
- *
- * 컨테이너 안이지만 `/proc` 은 도커가 가리지 않아 **호스트 값이 그대로** 보인다.
- * 반대로 호스트 이름 · 배포판 · 보드 이름은 컨테이너 것이 보이므로, compose 가 붙여 준
- * `/host` 아래 파일에서 읽는다. 그 마운트가 없는 기계에서는 빈 값으로 둔다.
- */
 @Slf4j
 @Component
 public class HostProbe {
@@ -24,7 +17,6 @@ public class HostProbe {
     private static final Path HOST = Path.of("/host");
     private static final double KB_PER_GB = 1024.0 * 1024;
 
-    /** 직전에 읽은 /proc/stat 누적값과 그때 계산한 사용률 */
     private long[] lastCpu;
     private int lastPct;
 
@@ -44,7 +36,6 @@ public class HostProbe {
         return host;
     }
 
-    /** 호스트 파일 한 줄. 없으면 빈 문자열이다 — 보드 이름은 ARM 보드에만 있어 없는 기계가 정상이다 */
     private String readHostFile(String name) {
         try {
             return Files.readString(HOST.resolve(name)).replace("\0", "").trim();
@@ -85,7 +76,6 @@ public class HostProbe {
         }
     }
 
-    /** MemFree 가 아니라 MemAvailable 을 쓴다. 리눅스는 남는 메모리를 캐시로 쓰므로 MemFree 는 늘 작다 */
     private void fillMemory(SystemResponse.Memory memory) {
         long total = readMeminfoKb("MemTotal");
         long available = readMeminfoKb("MemAvailable");
@@ -111,15 +101,6 @@ public class HostProbe {
         }
     }
 
-    /**
-     * `/proc/stat` 은 부팅 이후 **누적**이라 한 번 읽어서는 사용률을 모른다. 직전 값과의 차분을 쓴다.
-     *
-     * 그래서 **첫 호출은 0** 이다 — 견줄 것이 없다. 화면이 30초마다 다시 묻기 때문에
-     * 두 번째부터는 그 30초의 평균이 나온다.
-     *
-     * 화면이 둘 이상 열려 있으면 요청이 겹칠 수 있다. 그때 잴 틈이 없으면 **직전 값을 그대로**
-     * 돌려준다 — 0 으로 떨어뜨리면 숫자가 깜빡인다. 기준점도 그대로 둬서 다음 바퀴가 짧아지지 않게 한다.
-     */
     private synchronized int readCpuUsagePct() {
         long[] now = readCpuTimes();
         if (now == null) {
@@ -143,7 +124,6 @@ public class HostProbe {
         return lastPct;
     }
 
-    /** {전체, 쉰 시간}. 쉰 것은 idle 과 iowait 를 합한다 */
     private long[] readCpuTimes() {
         try (Stream<String> lines = Files.lines(PROC.resolve("stat"))) {
             String[] parts = lines.filter(line -> line.startsWith("cpu "))
