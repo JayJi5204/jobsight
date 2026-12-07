@@ -29,6 +29,7 @@ RUN mkdir -p /app/ai/weights \
  && python -c "from ultralytics import YOLO; YOLO('yolo11s.pt')"
 
 COPY ai/pyproject.toml ./
+COPY ai/config ./config
 COPY ai/src ./src
 
 ENV PYTHONPATH=/app/ai/src
