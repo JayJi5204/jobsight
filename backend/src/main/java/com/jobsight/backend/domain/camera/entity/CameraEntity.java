@@ -5,6 +5,8 @@ import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.OffsetDateTime;
 
@@ -26,6 +28,11 @@ public class CameraEntity {
     @Column(nullable = false, length = 20)
     private Zone zone;
 
+    // zone 은 서울 구다. 탐지 영역은 화면 안의 자리라서 이름을 나눠야 한다
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(nullable = false, columnDefinition = "jsonb")
+    private DetectionArea detectionArea = new DetectionArea();
+
     @CreationTimestamp
     private OffsetDateTime createdAt;
 
@@ -33,6 +40,10 @@ public class CameraEntity {
         this.streamKey = streamKey;
         this.location = location;
         this.zone=zone;
+    }
+
+    public void changeDetectionArea(DetectionArea detectionArea) {
+        this.detectionArea = detectionArea;
     }
 
 }
