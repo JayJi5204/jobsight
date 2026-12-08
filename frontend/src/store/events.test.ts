@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { DetectionEvent } from '@/types/event'
-import { runningSeverityByCamera } from './events'
+import { runningEvents, runningSeverityByCamera } from './events'
 
 const NOW = Date.parse('2026-12-07T09:00:00Z')
 
@@ -54,5 +54,31 @@ describe('runningSeverityByCamera', () => {
     const running = event({ id: 2, kind: 'LOITERING' })
 
     expect(levelOf([done, running])).toBe('caution')
+  })
+})
+
+describe('runningEvents', () => {
+  it('급한 것부터 선다', () => {
+    const intrusion = event({ id: 1, kind: 'INTRUSION' })
+    const fire = event({ id: 2, kind: 'FIRE' })
+    const loitering = event({ id: 3, kind: 'LOITERING' })
+
+    expect(runningEvents([loitering, intrusion, fire], NOW).map((e) => e.id)).toEqual([2, 1, 3])
+  })
+
+  it('같은 단계면 최근 것부터 선다', () => {
+    const old = event({ id: 1, detectedAt: at(60_000) })
+    const recent = event({ id: 2, detectedAt: at(5_000) })
+
+    expect(runningEvents([old, recent], NOW).map((e) => e.id)).toEqual([2, 1])
+  })
+
+  it('끝났거나 묵은 것은 빠진다', () => {
+    const done = event({ id: 1, endedAt: at(5_000) })
+    const stale = event({ id: 2, detectedAt: at(11 * 60_000) })
+    const acked = event({ id: 3, status: 'ACKED' })
+    const running = event({ id: 4 })
+
+    expect(runningEvents([done, stale, acked, running], NOW).map((e) => e.id)).toEqual([4])
   })
 })
