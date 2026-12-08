@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useSearchParams } from 'react-router-dom'
 import { AskPane } from '@/components/organisms/AskPane'
 import { ProcedurePane } from '@/components/organisms/ProcedurePane'
 import { manualUrl } from '@/api/manual'
-import { useEvents } from '@/store/events'
+import { runningEvents, useEvents } from '@/store/events'
 import { zoneOfCode } from '@/constants/zones'
 import { eventLabel } from '@/constants/events'
 import { CameraCounters } from '@/components/molecules/CameraCounters'
@@ -46,7 +46,7 @@ export function LiveViewPage() {
   const slots = useMemo(() => row?.slots ?? [], [row])
 
   /**
-   * 대응 중인 사건(?event=). 경보를 누르면 **이 화면 안에서** 절차가 선다.
+   * 대응 중인 사건(?event=). 알람이 뜨면 **이 화면 안에서** 절차가 선다.
    *
    * 사건 화면으로 넘기지 않는 것은, 넘어가는 순간 보고 있던 영상이 사라지기 때문이다.
    * 매뉴얼은 여덟 단계 내내 화면을 지켜보라고 한다 — 영상과 절차는 같이 있어야 한다.
@@ -65,11 +65,42 @@ export function LiveViewPage() {
    */
   const [manualPage, setManualPage] = useState<number | null>(null)
 
-  const pickEvent = (id: number) => {
-    const next = new URLSearchParams(params)
-    next.set('event', String(id))
-    setParams(next, { replace: true })
-  }
+  const pickEvent = useCallback(
+    (id: number) => {
+      setParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          next.set('event', String(id))
+          return next
+        },
+        { replace: true },
+      )
+    },
+    [setParams],
+  )
+
+  /**
+   * 뜬 알람은 **찾아 누르지 않아도** 선다. 그 카메라가 커지고 절차가 따라 선다.
+   *
+   * 벽에 쉰 자리가 걸려 있는데 어느 칸이 깜빡이는지 눈으로 찾아 누르게 하면, 찾는
+   * 동안 이미 몇 초가 지난다. 경보가 뜨는 순간 봐야 할 것은 정해져 있다.
+   *
+   * **대응 중이면 끼어들지 않는다.** 절차를 밟는 중에 화면이 다른 사건으로 갈아타면
+   * 어디까지 했는지 잃는다. 그 사이에 뜬 것은 경보 칸에 그대로 선다.
+   *
+   * **한 번 연 건은 다시 열지 않는다.** 닫은 것을 화면이 도로 열면 닫을 수가 없다.
+   */
+  const opened = useRef(new Set<number>())
+
+  useEffect(() => {
+    if (pickedId > 0) return
+
+    const next = runningEvents(events, Date.now()).find((e) => !opened.current.has(e.id))
+    if (next === undefined) return
+
+    opened.current.add(next.id)
+    pickEvent(next.id)
+  }, [events, pickedId, pickEvent])
 
   const closeEvent = () => {
     const next = new URLSearchParams(params)
@@ -92,7 +123,7 @@ export function LiveViewPage() {
     return zone ? `${zone} · ${camera.location}` : camera.location
   }
 
-  const rail = <EventRail className="rail-events" onPick={pickEvent} />
+  const rail = <EventRail className="rail-events" />
   const frame = {
     aside: <CameraCounters />,
     tight: true,

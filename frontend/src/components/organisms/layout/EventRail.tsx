@@ -20,20 +20,12 @@ import { dayKeyOf } from '@/utils/time'
  * 어느 폭까지 세울지는 화면이 정한다(`className`). 영상 벽은 좁아져도 옆에 두지만,
  * 지도는 한 장을 크게 보는 화면이라 누우면 뺀다 — 거기서 경보는 구마다 켜진 등이
  * 이미 말하고 있다.
+ *
+ * **누르면 녹화로 간다.** 여기 선 것은 이미 지나간 일이다 — 지금 벌어지는 중인 것은
+ * 실시간 화면이 알아서 크게 열고 절차까지 세우므로, 경보 칸을 눌러 찾아갈 일이 없다.
+ * 남는 물음은 "그때 무슨 일이었나"뿐이고, 그 답은 녹화에 있다. 사건이 난 10초 전부터 연다.
  */
-export function EventRail({
-  className = '',
-  onPick,
-}: {
-  className?: string
-  /**
-   * 줄을 눌렀을 때. 주면 이 화면 안에서 고르고, 안 주면 사건 화면으로 간다.
-   *
-   * 실시간 화면은 그 자리에서 대응을 시작한다 — 경보를 누르자마자 다른 화면으로
-   * 넘어가면 보고 있던 영상이 사라진다.
-   */
-  onPick?: (id: number) => void
-}) {
+export function EventRail({ className = '' }: { className?: string }) {
   const navigate = useNavigate()
   const events = useEvents()
   const { cameras } = useCameras()
@@ -71,7 +63,11 @@ export function EventRail({
                 <EventCard
                   event={e}
                   cameraLabel={label(e.cameraId)}
-                  onOpen={() => (onPick ? onPick(e.id) : navigate(`${ROUTES.EVENTS}?event=${e.id}`))}
+                  onOpen={() =>
+                    navigate(
+                      `${ROUTES.RECORDINGS}?camera=${e.cameraId}&t=${encodeURIComponent(e.detectedAt)}`,
+                    )
+                  }
                 />
               </Fragment>
             )

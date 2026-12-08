@@ -105,6 +105,10 @@ export async function markFalsePositive(id: number): Promise<boolean> {
  */
 const STALE_MS = 10 * 60_000
 
+/** 지금 이어지는 중인가. 확인 전이고, 끝났다는 말이 없고, 울타리 안이다 */
+const isRunning = (e: DetectionEvent, now: number, stale: number): boolean =>
+  e.status === 'OPEN' && !e.endedAt && now - Date.parse(e.detectedAt) < stale
+
 /**
  * 지금 이어지는 중인 사건이 걸린 카메라와 그 카메라의 가장 높은 단계.
  * 한 카메라에 여러 건이 걸려 있으면 제일 급한 것이 그 카메라의 색이 된다.
@@ -124,8 +128,7 @@ export function runningSeverityByCamera(
 ): Map<number, Severity> {
   const out = new Map<number, Severity>()
   for (const e of events) {
-    if (e.status !== 'OPEN' || e.endedAt) continue
-    if (now - Date.parse(e.detectedAt) >= stale) continue
+    if (!isRunning(e, now, stale)) continue
 
     const level = severityOf(e.kind)
     const found = out.get(e.cameraId)
@@ -134,4 +137,20 @@ export function runningSeverityByCamera(
     }
   }
   return out
+}
+
+/**
+ * 지금 이어지는 중인 사건. 급한 것부터, 같으면 최근 것부터.
+ *
+ * 실시간 화면이 어느 것을 먼저 열어 줄지 고르는 데 쓴다. 불과 침입이 같이 걸려 있으면
+ * 불이 먼저다 — 둘 다 뜬 자리에서 먼저 보여 줄 것은 하나뿐이다.
+ */
+export function runningEvents(events: DetectionEvent[], now: number, stale = STALE_MS): DetectionEvent[] {
+  return events
+    .filter((e) => isRunning(e, now, stale))
+    .sort(
+      (a, b) =>
+        SEVERITY_ORDER.indexOf(severityOf(a.kind)) - SEVERITY_ORDER.indexOf(severityOf(b.kind)) ||
+        b.detectedAt.localeCompare(a.detectedAt),
+    )
 }
