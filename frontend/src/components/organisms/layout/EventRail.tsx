@@ -21,9 +21,10 @@ import { dayKeyOf } from '@/utils/time'
  * 지도는 한 장을 크게 보는 화면이라 누우면 뺀다 — 거기서 경보는 구마다 켜진 등이
  * 이미 말하고 있다.
  *
- * **누르면 녹화로 간다.** 여기 선 것은 이미 지나간 일이다 — 지금 벌어지는 중인 것은
+ * **누르면 사건으로 간다.** 여기 선 것은 이미 지나간 일이다 — 지금 벌어지는 중인 것은
  * 실시간 화면이 알아서 크게 열고 절차까지 세우므로, 경보 칸을 눌러 찾아갈 일이 없다.
- * 남는 물음은 "그때 무슨 일이었나"뿐이고, 그 답은 녹화에 있다. 사건이 난 10초 전부터 연다.
+ * 남는 물음은 "그래서 이건 뭐였나"이고, 그 답은 사건 화면에 다 있다 — 어떤 탐지였는지,
+ * 확인은 됐는지, 같은 자리에 또 났는지. 녹화가 보고 싶으면 거기서 한 번 더 누르면 된다.
  */
 export function EventRail({ className = '' }: { className?: string }) {
   const navigate = useNavigate()
@@ -63,11 +64,7 @@ export function EventRail({ className = '' }: { className?: string }) {
                 <EventCard
                   event={e}
                   cameraLabel={label(e.cameraId)}
-                  onOpen={() =>
-                    navigate(
-                      `${ROUTES.RECORDINGS}?camera=${e.cameraId}&t=${encodeURIComponent(e.detectedAt)}`,
-                    )
-                  }
+                  onOpen={() => navigate(`${ROUTES.EVENTS}?event=${e.id}`)}
                 />
               </Fragment>
             )
