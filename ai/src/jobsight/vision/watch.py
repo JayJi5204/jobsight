@@ -20,6 +20,11 @@
 어느 사건을 닫을지는 백엔드가 고른다 — 여기서 사건 번호를 들고 있으면 영상이 끊길
 때마다 잃고, 잃은 번호의 사건은 영영 안 닫힌다.
 
+**못 보낸 것은 쌓아 두었다가 다시 보낸다.** 백엔드는 배포 때마다 다시 뜬다. 그 몇십
+초 사이에 난 침입을 버리면 기록에 아예 남지 않는다. 난 시각은 보낼 때가 아니라 잡을
+때 적어 두므로 늦게 닿아도 그대로다. 비었다는 말도 같은 줄에 세운다 — 그것만 먼저
+닿으면, 뒤늦게 닿은 사건은 닫아 줄 말이 이미 지나가 버려 영영 안 닫힌다.
+
     python -m jobsight.vision.watch
     python -m jobsight.vision.watch --url rtsp://go2rtc:8554/CAM-002
     python -m jobsight.vision.watch --hold 1.0
@@ -32,6 +37,7 @@ import os
 import time
 import urllib.error
 import urllib.request
+from collections import deque
 from datetime import datetime, timezone
 
 from . import area
@@ -63,6 +69,14 @@ TIMEOUT_SECONDS = 5
 
 # 영상이 끊겼을 때 다시 붙기까지 기다리는 시간.
 RECONNECT_SECONDS = 5
+
+# 못 보낸 것을 다시 보내 보기까지 기다리는 시간. 보낼 때마다 영상 보기가 멈추므로,
+# 백엔드가 죽어 있는 동안 매 장 두드리면 탐지가 같이 멈춘다.
+RETRY_SECONDS = 5
+
+# 쌓아 둘 수 있는 만큼. 넘치면 가장 오래된 것부터 버린다. 몇 초에 한 건이 나도 한
+# 시간은 넉넉히 버틴다 — 그보다 길게 죽어 있으면 사건보다 백엔드가 먼저 문제다.
+OUTBOX_LIMIT = 1000
 
 
 def events_url():
@@ -313,21 +327,89 @@ def send_clear(body, url=None):
     return send(body, url or clear_url())
 
 
-def tell(post, stream_key, caught, model, kind, name):
+class Outbox:
+    """
+    백엔드에 보낼 것들을 줄 세워 두고, 앞에서부터 보낸다.
+
+    **앞의 것이 안 가면 뒤의 것도 보내지 않는다.** 사건과 비었다는 말이 뒤바뀌어 닿으면
+    사건이 안 닫힌다. 하나라도 막히면 거기서 멈추고 다음 차례를 기다린다.
+
+    **백엔드가 받지 않겠다고 한 것은 버린다.** 4xx 는 다시 보내도 같은 답이 온다 — 모르는
+    카메라, 모양이 틀린 몸통. 그것을 붙들고 있으면 뒤에 선 것이 영영 못 간다. 5xx 와
+    닿지 못한 것은 백엔드가 다시 뜨면 받을 수 있으니 남긴다.
+    """
+
+    def __init__(self, wait=RETRY_SECONDS, limit=OUTBOX_LIMIT, clock=time.monotonic):
+        self.wait = wait
+        self.items = deque()
+        self.limit = limit
+        self.clock = clock
+        self.next_try = None
+
+    def __len__(self):
+        return len(self.items)
+
+    def put(self, post, body, name):
+        """줄 끝에 세우고 보내 본다. 앞에 막힌 것이 있으면 그 차례까지 기다린다."""
+
+        if len(self.items) >= self.limit:
+            _, _, dropped = self.items.popleft()
+            log.warning("쌓아 둔 것이 %d 건을 넘어 가장 오래된 %s 을 버립니다", self.limit, dropped)
+
+        self.items.append((post, body, name))
+        self.flush()
+
+    def flush(self):
+        """보낼 차례면 앞에서부터 보낸다. 다 보냈으면 True."""
+
+        if not self.items:
+            return True
+
+        if self.next_try is not None and self.clock() < self.next_try:
+            return False
+
+        late = self.next_try is not None
+        sent = 0
+
+        while self.items:
+            post, body, name = self.items[0]
+
+            try:
+                post(body)
+            except urllib.error.HTTPError as reason:
+                if not 400 <= reason.code < 500:
+                    return self._stuck(name, reason)
+
+                log.warning("%s 을 백엔드가 받지 않아 버립니다 - %s", name, reason)
+            except (urllib.error.URLError, OSError) as reason:
+                return self._stuck(name, reason)
+
+            self.items.popleft()
+            sent += 1
+
+        if late:
+            log.info("밀려 있던 %d 건을 다시 보냈습니다", sent)
+
+        self.next_try = None
+        return True
+
+    def _stuck(self, name, reason):
+        self.next_try = self.clock() + self.wait
+        log.warning("%s 을 적지 못했습니다. %g초 뒤에 다시 보냅니다 (밀린 것 %d 건) - %s",
+                    name, self.wait, len(self.items), reason)
+        return False
+
+
+def tell(outbox, post, stream_key, caught, model, kind, name):
     """사건 하나를 알린다."""
 
     log.info("%s %s - %d 명, 신뢰도 %.2f", stream_key, name, len(caught),
              max(p.confidence for p in caught))
 
-    try:
-        post(event_of(stream_key, caught, model, kind))
-    except (urllib.error.URLError, OSError) as reason:
-        # 이 한 건은 여기서 사라진다. 다시 보내려면 보낼 것을 쌓아 두어야 하고,
-        # 그 전에 백엔드가 얼마나 끊기는지 봐야 한다. 지금은 세어만 둔다.
-        log.warning("%s 사건을 적지 못했습니다 - %s", name, reason)
+    outbox.put(post, event_of(stream_key, caught, model, kind), name + " 사건")
 
 
-def quiet(clear, stream_key, gate, dwell):
+def quiet(outbox, clear, stream_key, gate, dwell):
     """비워진 영역이 있으면 비었다고 알린다."""
 
     for watcher, kind, name in ((gate, KIND_INTRUSION, "침입"), (dwell, KIND_LOITERING, "배회")):
@@ -336,21 +418,17 @@ def quiet(clear, stream_key, gate, dwell):
 
         log.info("%s %s 영역이 비었습니다", stream_key, name)
 
-        try:
-            clear(clear_of(stream_key, kind))
-        except (urllib.error.URLError, OSError) as reason:
-            # 사건 하나와 달리 이것은 놓쳐도 된다. 다음에 영역이 비면 백엔드가 그때
-            # 안 닫힌 것을 모두 닫는다.
-            log.warning("%s 영역이 빈 것을 적지 못했습니다 - %s", name, reason)
+        outbox.put(clear, clear_of(stream_key, kind), name + " 영역이 빈 것")
 
 
 def watch(detector, model, url=None, every=EVERY, stream_key=None,
-          gate=None, dwell=None, areas=None, post=send, clear=send_clear):
+          gate=None, dwell=None, areas=None, post=send, clear=send_clear, outbox=None):
     """
     영상이 끊길 때까지 보면서 침입과 배회를 알린다.
 
     detector 와 model 을 밖에서 받는 것은, 이 함수를 시험할 때 GPU 를 세우지 않으려는
-    것이다. 끊기면 그대로 돌아 나간다 — 다시 붙는 일은 main 이 한다.
+    것이다. 끊기면 그대로 돌아 나간다 — 다시 붙는 일은 main 이 한다. outbox 도 main 이
+    들고 있어야 다시 붙는 사이에 밀린 것을 잃지 않는다.
     """
 
     url = url or DEFAULT_URL
@@ -358,8 +436,12 @@ def watch(detector, model, url=None, every=EVERY, stream_key=None,
     gate = gate or Gate()
     dwell = dwell or Dwell()
     areas = areas or area.Areas()
+    outbox = outbox if outbox is not None else Outbox()
 
     for frame in frames(url, every=every):
+        # 새 사건이 안 나도 밀린 것은 보낸다. 차례가 아니면 바로 돌아온다.
+        outbox.flush()
+
         if frame.image is None:
             continue
 
@@ -372,7 +454,7 @@ def watch(detector, model, url=None, every=EVERY, stream_key=None,
         if not intrusion and not loiter:
             gate.look(False, frame.stream_s)
             dwell.look([], frame.stream_s)
-            quiet(clear, stream_key, gate, dwell)
+            quiet(outbox, clear, stream_key, gate, dwell)
             continue
 
         height, width = frame.image.shape[:2]
@@ -381,16 +463,16 @@ def watch(detector, model, url=None, every=EVERY, stream_key=None,
         caught = area.intruders(intrusion, people, width, height)
 
         if gate.look(bool(caught), frame.stream_s):
-            tell(post, stream_key, caught, model, KIND_INTRUSION, "침입")
+            tell(outbox, post, stream_key, caught, model, KIND_INTRUSION, "침입")
 
         staying = area.intruders(loiter, people, width, height)
 
         # 한 사람씩 따로 난다. 둘이 같이 서성여도 각자의 10초를 센 것이다.
         for track_id in dwell.look(ids_of(staying), frame.stream_s):
-            tell(post, stream_key, [p for p in staying if p.track_id == track_id],
+            tell(outbox, post, stream_key, [p for p in staying if p.track_id == track_id],
                  model, KIND_LOITERING, "배회")
 
-        quiet(clear, stream_key, gate, dwell)
+        quiet(outbox, clear, stream_key, gate, dwell)
 
 
 def main():
@@ -412,6 +494,7 @@ def main():
     gate = Gate(hold=args.hold)
     dwell = Dwell(hold=args.loiter)
     areas = area.Areas()
+    outbox = Outbox()
 
     log.info("%s 를 봅니다 - %s, 침입 %g초 · 배회 %g초, 세 장 중 한 장",
              stream_key, model, args.hold, args.loiter)
@@ -419,7 +502,8 @@ def main():
     while True:
         try:
             watch(detector, model, url=args.url, every=args.every,
-                  stream_key=stream_key, gate=gate, dwell=dwell, areas=areas)
+                  stream_key=stream_key, gate=gate, dwell=dwell, areas=areas,
+                  outbox=outbox)
             log.warning("영상이 끝났습니다. 다시 붙습니다")
         except Exception:
             log.exception("보다가 멈췄습니다. 다시 붙습니다")

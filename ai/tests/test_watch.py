@@ -1,3 +1,4 @@
+import urllib.error
 from collections import namedtuple
 
 import pytest
@@ -433,3 +434,164 @@ def test_아무도_안_들어왔으면_비었다는_말도_없다(watch, monkeyp
     watch.watch(Detector([]), "yolo11s", areas=Areas(LOWER), post=[].append, clear=cleared.append)
 
     assert cleared == []
+
+
+class Backend:
+    """앞의 몇 번은 닿지 못하고, 그 뒤로는 받는다. 받은 것을 차례대로 적어 둔다."""
+
+    def __init__(self, down=0):
+        self.down = down
+        self.tried = 0
+        self.got = []
+
+    def post(self, body):
+        self.tried += 1
+
+        if self.tried <= self.down:
+            raise urllib.error.URLError("Connection refused")
+
+        self.got.append(body)
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def refused(code):
+    def post(body):
+        raise urllib.error.HTTPError("http://backend:8080/api/events", code, "no", None, None)
+
+    return post
+
+
+def test_백엔드가_죽어_있던_동안_난_사건은_살아나면_보낸다(watch):
+    # 배포로 백엔드가 다시 뜨는 사이에 난 침입이다. 고치기 전에는 여기서 사라졌다.
+    backend = Backend(down=1)
+    clock = Clock()
+    outbox = watch.Outbox(wait=5, clock=clock)
+
+    outbox.put(backend.post, {"kind": "INTRUSION"}, "침입 사건")
+
+    assert backend.got == []
+    assert len(outbox) == 1
+
+    clock.now = 5.0
+
+    assert outbox.flush() is True
+    assert backend.got == [{"kind": "INTRUSION"}]
+    assert len(outbox) == 0
+
+
+def test_기다리는_동안에는_다시_두드리지_않는다(watch):
+    # 보낼 때마다 영상 보기가 멈춘다. 매 장 두드리면 탐지가 같이 멈춘다.
+    backend = Backend(down=100)
+    clock = Clock()
+    outbox = watch.Outbox(wait=5, clock=clock)
+
+    outbox.put(backend.post, {"kind": "INTRUSION"}, "침입 사건")
+
+    for t in range(1, 50):
+        clock.now = t / 10
+        outbox.flush()
+
+    assert backend.tried == 1
+
+
+def test_막혀_있는_동안_새로_난_것도_뒤에_선다(watch):
+    backend = Backend(down=1)
+    clock = Clock()
+    outbox = watch.Outbox(wait=5, clock=clock)
+
+    outbox.put(backend.post, {"n": 1}, "침입 사건")
+    clock.now = 1.0
+    outbox.put(backend.post, {"n": 2}, "배회 사건")
+
+    # 앞의 것이 막혀 있는 동안에는 새것도 보내 보지 않는다.
+    assert backend.tried == 1
+
+    clock.now = 5.0
+    outbox.flush()
+
+    assert backend.got == [{"n": 1}, {"n": 2}]
+
+
+def test_사건보다_비었다는_말이_먼저_닿지_않는다(watch):
+    # 뒤바뀌면 백엔드는 닫을 것이 없을 때 비었다는 말을 받고, 뒤늦게 온 사건은 영영
+    # 안 닫힌다.
+    backend = Backend(down=1)
+    clock = Clock()
+    outbox = watch.Outbox(wait=5, clock=clock)
+
+    outbox.put(backend.post, {"kind": "INTRUSION"}, "침입 사건")
+    clock.now = 4.0
+    outbox.put(backend.post, {"clearedAt": "x"}, "침입 영역이 빈 것")
+    clock.now = 5.0
+    outbox.flush()
+
+    assert backend.got == [{"kind": "INTRUSION"}, {"clearedAt": "x"}]
+
+
+def test_백엔드가_받지_않겠다고_한_것은_버리고_넘어간다(watch):
+    # 모르는 카메라처럼 다시 보내도 같은 답이 오는 것을 붙들면 뒤에 선 것이 못 간다.
+    backend = Backend()
+    outbox = watch.Outbox(clock=Clock())
+
+    outbox.put(refused(404), {"n": 1}, "침입 사건")
+    outbox.put(backend.post, {"n": 2}, "배회 사건")
+
+    assert backend.got == [{"n": 2}]
+    assert len(outbox) == 0
+
+
+def test_백엔드가_탈이_난_것은_남긴다(watch):
+    outbox = watch.Outbox(clock=Clock())
+
+    outbox.put(refused(503), {"n": 1}, "침입 사건")
+
+    assert len(outbox) == 1
+
+
+def test_넘치면_오래된_것부터_버린다(watch):
+    backend = Backend(down=100)
+    outbox = watch.Outbox(limit=2, clock=Clock())
+
+    for n in range(3):
+        outbox.put(backend.post, {"n": n}, "침입 사건")
+
+    assert [body for _, body, _ in outbox.items] == [{"n": 1}, {"n": 2}]
+
+
+def test_영상을_보다가_밀린_사건을_다시_보낸다(watch, monkeypatch):
+    # 영역에 들어오자 사건이 났지만 백엔드가 두 번 받지 않았다. 새 사건이 안 나도
+    # 영상을 보는 동안 다시 보낸다.
+    backend = Backend(down=2)
+    outbox = watch.Outbox(wait=0)
+    monkeypatch.setattr(watch, "frames", lambda url, every: [frame_at(t / 10) for t in range(20)])
+
+    watch.watch(Detector([STANDING_IN]), "yolo11s", areas=Areas(LOWER),
+                post=backend.post, outbox=outbox)
+
+    assert [e["kind"] for e in backend.got] == ["INTRUSION"]
+    assert len(outbox) == 0
+
+
+def test_다시_붙어도_밀린_것을_잃지_않는다(watch, monkeypatch):
+    # 영상이 끊기면 watch 가 돌아 나가고 main 이 다시 부른다. 그 사이에 밀린 것이 사라지면
+    # 안 된다.
+    backend = Backend(down=100)
+    outbox = watch.Outbox(wait=0)
+    monkeypatch.setattr(watch, "frames", lambda url, every: [frame_at(t / 10) for t in range(20)])
+
+    watch.watch(Detector([STANDING_IN]), "yolo11s", areas=Areas(LOWER),
+                post=backend.post, outbox=outbox)
+
+    assert len(outbox) == 1
+
+    backend.down = 0
+    watch.watch(Detector([]), "yolo11s", areas=Areas(LOWER), post=backend.post, outbox=outbox)
+
+    assert [e["kind"] for e in backend.got] == ["INTRUSION"]
